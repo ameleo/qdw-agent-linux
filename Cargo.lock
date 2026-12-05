@@ -699,7 +699,7 @@ dependencies = [
  "futures-util",
  "image",
  "qdw-agent-protocol",
- "quick-xml 0.38.4",
+ "quick-xml",
  "rustix 1.1.6",
  "tokio",
  "tracing",
@@ -717,15 +717,6 @@ version = "0.4.1"
 source = "git+https://github.com/ameleo/qdw-agent-protocol?tag=v0.4.1#864add18a53fba8eaf9075080dd29b75fa7ceb45"
 dependencies = [
  "zbus",
-]
-
-[[package]]
-name = "quick-xml"
-version = "0.38.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b66c2058c55a409d601666cffe35f04333cf1013010882cec174a7467cd4e21c"
-dependencies = [
- "memchr",
 ]
 
 [[package]]
@@ -1282,7 +1273,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "338e30461b3a2b67d70eb30a6d89f8e0c93a833e07d2ae89085cd070c4a00ac0"
 dependencies = [
  "proc-macro2",
- "quick-xml 0.41.0",
+ "quick-xml",
  "quote",
 ]
 
