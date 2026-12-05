@@ -30,5 +30,5 @@ image = { version = "0.25", default-features = false, features = ["png", "bmp", 
 dirs = "7"
 fuser = { version = "0.18", default-features = false }
 futures-util = { version = "0.3", default-features = false }
-quick-xml = "0.38"
+quick-xml = "0.41"
 zip = { version = "9.6.0", default-features = false, features = ["deflate"] }
