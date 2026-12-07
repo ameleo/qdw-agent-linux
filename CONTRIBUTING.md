@@ -29,7 +29,7 @@ New source files start with this line:
 ```
 
 Changes to a D-Bus interface go to
-[ameleo-display-protocol](https://github.com/ameleo/ameleo-display-protocol) first.
+[qdw-agent-protocol](https://github.com/ameleo/qdw-agent-protocol) first.
 
 ## Commits and pull requests
 

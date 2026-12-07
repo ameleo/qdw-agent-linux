@@ -1,10 +1,10 @@
-# ameleo-display-agent-linux
+# qdw-agent-linux
 
 A Linux guest agent for QEMU `-display dbus`, written in Rust. It replaces spice-vdagent: the
 host and the agent talk over one virtio-serial port, with a peer-to-peer D-Bus session on it
 and one versioned D-Bus interface per feature, as defined by
-[ameleo-display-protocol](https://github.com/ameleo/ameleo-display-protocol). The Windows
-agent is [ameleo-display-agent-win](https://github.com/ameleo/ameleo-display-agent-win).
+[qdw-agent-protocol](https://github.com/ameleo/qdw-agent-protocol). The Windows
+agent is [qdw-agent-win](https://github.com/ameleo/qdw-agent-win).
 
 It provides the absolute mouse, the clipboard (text, images and files), the file transfer to
 Downloads, the client cameras, drives and printers, the display effects, and the signed-in user's
@@ -65,7 +65,7 @@ client printers need CUPS and Ghostscript.
 ## Installing in the guest
 
 On Fedora, install the RPM of the
-[releases page](https://github.com/ameleo/ameleo-display-agent-linux/releases):
+[releases page](https://github.com/ameleo/qdw-agent-linux/releases):
 
 ```
 sudo dnf install ./ameleo-display-agent-0.1.0-1.fc44.x86_64.rpm
@@ -139,7 +139,7 @@ clipboard, in both directions. That test changes the clipboard.
 
 ## How the agent implements the protocol
 
-[ameleo-display-protocol](https://github.com/ameleo/ameleo-display-protocol) documents the D-Bus
+[qdw-agent-protocol](https://github.com/ameleo/qdw-agent-protocol) documents the D-Bus
 interfaces for hosts. This section describes how this agent implements them in Linux.
 
 ### Daemon and session agents
@@ -373,5 +373,5 @@ the session agent of that user only shows the request and tells the answer.
 
 The agent is free software under the GNU General Public License, version 3 only; see
 [LICENSE](LICENSE). The D-Bus interfaces it implements,
-[ameleo-display-protocol](https://github.com/ameleo/ameleo-display-protocol), are under the MIT
+[qdw-agent-protocol](https://github.com/ameleo/qdw-agent-protocol), are under the MIT
 or Apache-2.0 license, so that other hosts and agents can implement them.
