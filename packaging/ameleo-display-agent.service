@@ -1,6 +1,6 @@
 [Unit]
 Description=ameleo display agent (QEMU -display dbus guest agent)
-Documentation=https://github.com/ameleo/ameleo-display-agent-linux
+Documentation=https://github.com/ameleo/qdw-agent-linux
 # Started by udev when the port appears (60-ameleo-display-agent.rules),
 # stopped when it goes away.
 BindsTo=dev-virtio\x2dports-fr.ameleo.agent.0.device

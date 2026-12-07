@@ -1,7 +1,15 @@
 # Changelog
 
 This file lists the changes in each release. The builds are available on the
-[releases page](https://github.com/ameleo/ameleo-display-agent-linux/releases).
+[releases page](https://github.com/ameleo/qdw-agent-linux/releases).
+
+## Unreleased
+
+- The repository is renamed `qdw-agent-linux` and the crate `qdw-agent`. The D-Bus contract
+  comes from [qdw-agent-protocol](https://github.com/ameleo/qdw-agent-protocol) 0.4.1, the
+  renamed ameleo-display-protocol. What is installed keeps its names: the program
+  `ameleo-display-agent`, its package, its systemd units, its udev rules and its GNOME Shell
+  extension.
 
 ## 0.2.0 — 2026-12-05
 
