@@ -3,11 +3,14 @@
 This file lists the changes in each release. The builds are available on the
 [releases page](https://github.com/ameleo/qdw-agent-linux/releases).
 
-## Unreleased
+## 0.3.0 — 2026-12-09
 
-- The repository is renamed `qdw-agent-linux` and the crate `qdw-agent`. The D-Bus contract
-  comes from [qdw-agent-protocol](https://github.com/ameleo/qdw-agent-protocol) 0.4.1, the
-  renamed ameleo-display-protocol. What is installed keeps its names: the program
+The client cameras and drives leave the agent: cameras now come through QEMU USB, and drives are
+dropped as too risky. The repository is renamed qdw-agent-linux.
+
+- **Renamed:** the repository is renamed `qdw-agent-linux` and the crate `qdw-agent`. The
+  D-Bus contract comes from [qdw-agent-protocol](https://github.com/ameleo/qdw-agent-protocol)
+  0.4.1, the renamed ameleo-display-protocol. What is installed keeps its names: the program
   `ameleo-display-agent`, its package, its systemd units, its udev rules and its GNOME Shell
   extension.
 - **Client cameras and drives removed:** the agent no longer serves `Camera1` and `Drive1`. A
@@ -15,6 +18,7 @@ This file lists the changes in each release. The builds are available on the
   camera, without a virtual camera in the session. Client drives are dropped: giving the guest
   the client's file systems was too great a risk. The PipeWire and OpenH264 dependencies and the
   decoder's sandbox go with them; FUSE stays for host files pasted in the guest.
+- **Dependencies:** fuser 0.19, quick-xml 0.41 and drm 0.15.
 
 ## 0.2.0 — 2026-12-05
 
