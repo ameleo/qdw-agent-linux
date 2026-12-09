@@ -28,8 +28,8 @@ use crate::channel::port::{Port, PortEvent};
 use crate::channel::transport;
 use agents::Agent;
 use host::{
-    AgentIface, CameraIface, ClipboardIface, ConsentIface, DisplayIface, DriveIface,
-    FileClipboardIface, FileTransferIface, MouseIface, PrinterIface,
+    AgentIface, ClipboardIface, ConsentIface, DisplayIface, FileClipboardIface, FileTransferIface,
+    MouseIface, PrinterIface,
 };
 use mouse::MouseHandle;
 
@@ -84,31 +84,6 @@ impl Effects {
     }
 }
 
-/// A client camera, kept to be given to the next active agent.
-pub struct CameraInfo {
-    pub name: String,
-    pub formats: Vec<(u32, u32, u32, u32)>,
-    /// An app of the active session uses it.
-    pub streaming: bool,
-    /// Its controls, with their current values.
-    pub controls: Vec<proto::camera_control::Control>,
-}
-
-/// A client drive, kept to be mounted in the next active session.
-pub struct DriveInfo {
-    pub name: String,
-    pub label: String,
-}
-
-/// What a camera tells the host.
-pub enum CameraSignal {
-    /// `StreamRequested(format)`, or `StreamStopped`.
-    Stream(Option<u32>),
-    KeyFrame,
-    /// `ControlRequested(set, property, mode, value)`.
-    Control(u8, u8, u8, i32),
-}
-
 /// Clipboard requests to the active session agent, in the host's order.
 enum ClipCmd {
     Grab {
@@ -149,12 +124,8 @@ pub struct Shared {
     /// another one would say nothing new. Cleared when the host session or
     /// the active agent changes, so that a real change is always sent.
     guest_released: AtomicBool,
-    /// The client cameras, by id.
-    cameras: Mutex<std::collections::BTreeMap<u32, CameraInfo>>,
     /// The client printers.
     printers: Arc<printers::Printers>,
-    /// The client drives, by id.
-    drives: Mutex<std::collections::BTreeMap<u32, DriveInfo>>,
     effects: Mutex<Effects>,
     transfers: Mutex<HashMap<u32, Transfer>>,
     next_transfer: AtomicU32,
@@ -183,8 +154,6 @@ impl Shared {
             host: Mutex::new(None),
             host_grab: Mutex::new(None),
             guest_released: AtomicBool::new(false),
-            cameras: Mutex::new(Default::default()),
-            drives: Mutex::new(Default::default()),
             printers: Arc::default(),
             effects: Mutex::new(Effects::load()),
             transfers: Mutex::new(HashMap::new()),
@@ -234,8 +203,6 @@ impl Shared {
         *self.host_grab.lock().unwrap() = None;
         self.transfers.lock().unwrap().clear();
         // The agents remove theirs with the reset.
-        self.cameras.lock().unwrap().clear();
-        self.drives.lock().unwrap().clear();
         self.printers.orphan_all();
         self.max_clipboard.store(-1, Ordering::Relaxed);
         self.mouse.send(mouse::Cmd::ReleaseAll);
@@ -344,44 +311,6 @@ impl Shared {
     }
 
     /// Tells the host that `SessionLocked` changed.
-    /// Sends a camera signal to the host.
-    async fn emit_camera(&self, id: u32, signal: CameraSignal) {
-        let Some(conn) = self.host() else { return };
-        let Ok(iface) = conn
-            .object_server()
-            .interface::<_, CameraIface>(AGENT_PATH)
-            .await
-        else {
-            return;
-        };
-        let e = iface.signal_emitter();
-        let res = match signal {
-            CameraSignal::Stream(Some(format)) => {
-                tracing::info!(id, format, "signal StreamRequested sent to the host");
-                CameraIface::stream_requested(e, id, format).await
-            }
-            CameraSignal::Stream(None) => {
-                tracing::info!(id, "signal StreamStopped sent to the host");
-                CameraIface::stream_stopped(e, id).await
-            }
-            CameraSignal::KeyFrame => CameraIface::key_frame_needed(e, id).await,
-            CameraSignal::Control(set, property, mode, value) => {
-                tracing::info!(
-                    id,
-                    set,
-                    property,
-                    mode,
-                    value,
-                    "signal ControlRequested sent to the host"
-                );
-                CameraIface::control_requested(e, id, set, property, mode, value).await
-            }
-        };
-        if let Err(err) = res {
-            tracing::warn!(id, "cannot send the camera signal: {err}");
-        }
-    }
-
     async fn emit_locked(&self) {
         let Some(conn) = self.host() else { return };
         if let Ok(iface) = conn
@@ -452,61 +381,10 @@ async fn clip_forwarder(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Cli
             ClipCmd::Activated { old, new } => {
                 if let Some(old) = old {
                     let _ = old.session().await.clipboard_release().await;
-                    let _ = old.camera().camera_remove_all().await;
-                    let _ = old.drive().drive_remove_all().await;
-                }
-                // The cameras move to the new user's session: its apps
-                // have not started them yet.
-                let cameras: Vec<_> = {
-                    let mut cams = shared.cameras.lock().unwrap();
-                    cams.iter_mut()
-                        .map(|(&id, c)| {
-                            let was = std::mem::take(&mut c.streaming);
-                            (
-                                id,
-                                c.name.clone(),
-                                c.formats.clone(),
-                                was,
-                                c.controls.clone(),
-                            )
-                        })
-                        .collect()
-                };
-                for (id, _, _, was, _) in &cameras {
-                    if *was {
-                        shared.emit_camera(*id, CameraSignal::Stream(None)).await;
-                    }
                 }
                 shared
                     .printers
                     .user_changed(shared.clone(), new.as_ref().map(|a| a.uid));
-                if let Some(new) = &new {
-                    for (id, name, formats, _, controls) in cameras {
-                        if let Err(e) = new.camera().camera_add(id, &name, formats).await {
-                            tracing::warn!(id, agent = new.id, "camera not added: {e}");
-                        } else if !controls.is_empty() {
-                            let _ = new.camera().camera_controls(id, controls).await;
-                        }
-                    }
-                    // The drives too, for the new user only.
-                    let drives: Vec<_> = shared
-                        .drives
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .map(|(&id, d)| (id, d.name.clone(), d.label.clone()))
-                        .collect();
-                    for (id, name, label) in drives {
-                        match new.drive().drive_add(id, &name, &label).await {
-                            Ok(path) => {
-                                tracing::info!(id, path, agent = new.id, "client drive mounted")
-                            }
-                            Err(e) => {
-                                tracing::warn!(id, agent = new.id, "client drive not mounted: {e}")
-                            }
-                        }
-                    }
-                }
                 let Some(new) = new else { continue };
                 let grab = shared.host_grab.lock().unwrap().clone();
                 let session = new.session().await;
@@ -659,8 +537,6 @@ async fn build(split: transport::Split, shared: Arc<Shared>) -> zbus::Result<Con
         .serve_at(AGENT_PATH, MouseIface(shared.clone()))
         .serve_at(AGENT_PATH, ClipboardIface(shared.clone()))
         .serve_at(AGENT_PATH, FileClipboardIface(shared.clone()))
-        .serve_at(AGENT_PATH, CameraIface(shared.clone()))
-        .serve_at(AGENT_PATH, DriveIface(shared.clone()))
         .serve_at(AGENT_PATH, PrinterIface(shared.clone()))
         .serve_at(AGENT_PATH, DisplayIface(shared.clone()))
         .serve_at(AGENT_PATH, FileTransferIface(shared.clone()))
@@ -717,201 +593,6 @@ mod tests {
             let start = (position as usize).min(data.len());
             let end = (start + requested as usize).min(data.len());
             data[start..end].to_vec()
-        }
-    }
-
-    /// A client drive: a temporary directory, as a Windows client's
-    /// RDPDR would serve it.
-    #[derive(Default)]
-    struct FakeDrive {
-        root: std::path::PathBuf,
-        files: std::sync::Mutex<HashMap<u32, FakeOpen>>,
-        next: AtomicU32,
-    }
-
-    /// Path, file (not for folders), attributes readable, delete on close.
-    type FakeOpen = (std::path::PathBuf, Option<std::fs::File>, bool, bool);
-
-    const NOT_FOUND: u32 = 0xC000_0034;
-    const COLLISION: u32 = 0xC000_0035;
-
-    impl FakeDrive {
-        fn path(&self, p: &str) -> std::path::PathBuf {
-            self.root.join(p.replace('\\', "/"))
-        }
-
-        fn entry(path: &std::path::Path) -> proto::drive::Entry {
-            let m = std::fs::metadata(path).unwrap();
-            let t = |t: std::io::Result<std::time::SystemTime>| {
-                t.ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(0, |d| 116_444_736_000_000_000 + (d.as_nanos() / 100) as u64)
-            };
-            let readonly = m.permissions().readonly() as u32;
-            (
-                path.file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                if m.is_dir() { 0x10 } else { 0x20 } | readonly,
-                if m.is_dir() { 0 } else { m.len() },
-                t(m.created()),
-                t(m.accessed()),
-                t(m.modified()),
-                t(m.modified()),
-            )
-        }
-    }
-
-    #[zbus::interface(name = "fr.ameleo.Host.Drive1")]
-    impl FakeDrive {
-        #[allow(clippy::too_many_arguments)]
-        fn open(
-            &self,
-            _drive_id: u32,
-            path: &str,
-            access: u32,
-            _attributes: u32,
-            _share: u32,
-            disposition: u32,
-            options: u32,
-        ) -> (u32, u32, u32) {
-            let full = self.path(path);
-            let exists = full.exists();
-            let dir = options & 1 != 0 || full.is_dir();
-            let information = match (disposition, exists) {
-                (1 | 4, false) => return (NOT_FOUND, 0, 0),
-                (2, true) => return (COLLISION, 0, 0),
-                (1 | 3, true) => 1,
-                (4 | 5, true) => 3,
-                _ => 2,
-            };
-            if dir && !exists {
-                std::fs::create_dir(&full).unwrap();
-            }
-            let file = (!dir).then(|| {
-                std::fs::OpenOptions::new()
-                    .read(true)
-                    .write(access & 0x4000_0000 != 0)
-                    .create(!exists)
-                    .truncate(information == 3)
-                    .open(&full)
-                    .unwrap()
-            });
-            let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
-            self.files
-                .lock()
-                .unwrap()
-                .insert(id, (full, file, access & 0x80 != 0, false));
-            (0, id, information)
-        }
-
-        fn close(&self, _drive_id: u32, file_id: u32) -> u32 {
-            if let Some((path, _, _, true)) = self.files.lock().unwrap().remove(&file_id) {
-                if path.is_dir() {
-                    std::fs::remove_dir(path).unwrap();
-                } else {
-                    std::fs::remove_file(path).unwrap();
-                }
-            }
-            0
-        }
-
-        fn read(&self, _drive_id: u32, file_id: u32, offset: u64, length: u32) -> (u32, Vec<u8>) {
-            use std::os::unix::fs::FileExt;
-            let files = self.files.lock().unwrap();
-            let f = files[&file_id].1.as_ref().unwrap();
-            let mut buf = vec![0; length as usize];
-            let n = f.read_at(&mut buf, offset).unwrap();
-            if n == 0 && length > 0 {
-                return (0xC000_0011, Vec::new());
-            }
-            buf.truncate(n);
-            (0, buf)
-        }
-
-        fn write(&self, _drive_id: u32, file_id: u32, offset: u64, data: Vec<u8>) -> (u32, u32) {
-            use std::os::unix::fs::FileExt;
-            let files = self.files.lock().unwrap();
-            files[&file_id]
-                .1
-                .as_ref()
-                .unwrap()
-                .write_all_at(&data, offset)
-                .unwrap();
-            (0, data.len() as u32)
-        }
-
-        fn flush(&self, _drive_id: u32, _file_id: u32) -> u32 {
-            0
-        }
-
-        fn query(&self, _drive_id: u32, file_id: u32) -> (u32, proto::drive::Entry) {
-            let files = self.files.lock().unwrap();
-            let f = &files[&file_id];
-            // As Windows: reading the attributes needs FILE_READ_ATTRIBUTES.
-            if !f.2 {
-                return (0xC000_0022, Default::default());
-            }
-            (0, Self::entry(&f.0))
-        }
-
-        fn set_basic(
-            &self,
-            _drive_id: u32,
-            file_id: u32,
-            attributes: u32,
-            _c: u64,
-            _a: u64,
-            _w: u64,
-        ) -> u32 {
-            if attributes != 0 {
-                let path = self.files.lock().unwrap()[&file_id].0.clone();
-                let mut perms = std::fs::metadata(&path).unwrap().permissions();
-                perms.set_readonly(attributes & 1 != 0);
-                std::fs::set_permissions(path, perms).unwrap();
-            }
-            0
-        }
-
-        fn set_size(&self, _drive_id: u32, file_id: u32, size: u64, allocation: bool) -> u32 {
-            if !allocation {
-                let files = self.files.lock().unwrap();
-                files[&file_id].1.as_ref().unwrap().set_len(size).unwrap();
-            }
-            0
-        }
-
-        fn set_delete(&self, _drive_id: u32, file_id: u32, delete: bool) -> u32 {
-            let mut files = self.files.lock().unwrap();
-            let f = files.get_mut(&file_id).unwrap();
-            if delete && f.0.is_dir() && std::fs::read_dir(&f.0).unwrap().next().is_some() {
-                return 0xC000_0101;
-            }
-            f.3 = delete;
-            0
-        }
-
-        fn rename(&self, _drive_id: u32, file_id: u32, new_path: &str, replace: bool) -> u32 {
-            let to = self.path(new_path);
-            if !replace && to.exists() {
-                return COLLISION;
-            }
-            let mut files = self.files.lock().unwrap();
-            let f = files.get_mut(&file_id).unwrap();
-            std::fs::rename(&f.0, &to).unwrap();
-            f.0 = to;
-            0
-        }
-
-        fn list(&self, _drive_id: u32, path: &str) -> (u32, Vec<proto::drive::Entry>) {
-            match std::fs::read_dir(self.path(path)) {
-                Ok(d) => (0, d.map(|e| Self::entry(&e.unwrap().path())).collect()),
-                Err(_) => (NOT_FOUND, Vec::new()),
-            }
-        }
-
-        fn volume(&self, _drive_id: u32) -> (u32, u64, u64, String, String) {
-            (0, 1 << 30, 1 << 29, "TEST".into(), "NTFS".into())
         }
     }
 
@@ -992,14 +673,6 @@ mod tests {
             .serve_at(
                 proto::HOST_PATH,
                 FakeHostFiles("hello from the host".into()),
-            )
-            .serve_at(
-                proto::HOST_PATH,
-                FakeDrive {
-                    root: std::env::temp_dir()
-                        .join(format!("ada-client-drive-{}", std::process::id())),
-                    ..Default::default()
-                },
             )
             .serve_at(proto::HOST_PATH, FakePrinters::default())
             .build()
@@ -1085,22 +758,6 @@ mod tests {
         // Bad names are refused by the agent, as InvalidArgument.
         let err = ft.start("../x", 1).await.unwrap_err();
         assert!(err.to_string().contains("InvalidArgument"), "{err}");
-
-        // Camera formats are checked before anything is created.
-        let cam = proto::CameraProxy::builder(&host)
-            .cache_properties(cache)
-            .build()
-            .await
-            .unwrap();
-        for formats in [
-            vec![],
-            vec![(641, 480, 30, 1)],
-            vec![(7680, 4320, 30, 1)],
-            vec![(640, 480, 0, 1)],
-        ] {
-            let err = cam.add_camera(1, "bad", formats).await.unwrap_err();
-            assert!(err.to_string().contains("InvalidArgument"), "{err}");
-        }
     }
 
     #[tokio::test]
@@ -1326,10 +983,6 @@ mod tests {
         // by its full path.
         .env("XDG_RUNTIME_DIR", &runtime)
         .env("WAYLAND_DISPLAY", &wayland)
-        .env(
-            "PIPEWIRE_RUNTIME_DIR",
-            std::env::var_os("XDG_RUNTIME_DIR").unwrap(),
-        )
         .env("AMELEO_DISPLAY_AGENT_LOG", "debug")
         .kill_on_drop(true)
         .spawn()
@@ -1404,72 +1057,6 @@ mod tests {
         let mode = std::fs::metadata(&paths[0]).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o644);
 
-        // A client camera, opened by an app through PipeWire.
-        let cam = proto::CameraProxy::builder(&host)
-            .cache_properties(zbus::proxy::CacheProperties::No)
-            .build()
-            .await
-            .unwrap();
-        let mut requested = cam.receive_stream_requested().await.unwrap();
-        let mut stopped = cam.receive_stream_stopped().await.unwrap();
-        cam.add_camera(5, "ameleo live test camera", vec![(320, 240, 30, 1)])
-            .await
-            .unwrap();
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let received = runtime.join("camera.i420");
-        let mut app = tokio::process::Command::new("gst-launch-1.0")
-            .args([
-                "-q",
-                "pipewiresrc",
-                "target-object=ameleo-camera-5",
-                // What camera apps say about their stream: WirePlumber
-                // only gives a video source to a video stream.
-                "stream-properties=props,media.type=Video,media.category=Capture,media.role=Camera",
-                "num-buffers=10",
-                "!",
-                "filesink",
-                &format!("location={}", received.display()),
-            ])
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let sig = tokio::time::timeout(Duration::from_secs(5), requested.next())
-            .await
-            .expect("StreamRequested")
-            .unwrap();
-        let args = sig.args().unwrap();
-        assert_eq!((args.id, args.format), (5, 0));
-        // The host's stream: H.264 from the same library.
-        let api = crate::session::camera::load_openh264().unwrap();
-        let mut encoder = openh264::encoder::Encoder::with_api_config(
-            api,
-            openh264::encoder::EncoderConfig::new(),
-        )
-        .unwrap();
-        let picture = openh264::formats::YUVBuffer::new(320, 240);
-        let done = async {
-            loop {
-                let au = encoder.encode(&picture).unwrap().to_vec();
-                cam.push_frame(5, 0, au).await.unwrap();
-                tokio::time::sleep(Duration::from_millis(33)).await;
-            }
-        };
-        let status = tokio::select! {
-            s = app.wait() => s.unwrap(),
-            _ = done => unreachable!(),
-            _ = tokio::time::sleep(Duration::from_secs(10)) => panic!("no pictures reached the app"),
-        };
-        assert!(status.success(), "{status}");
-        // Ten whole decoded pictures, not empty buffers.
-        let pictures = std::fs::read(&received).unwrap();
-        assert_eq!(pictures.len(), 10 * 320 * 240 * 3 / 2);
-        let sig = tokio::time::timeout(Duration::from_secs(5), stopped.next())
-            .await
-            .expect("StreamStopped")
-            .unwrap();
-        assert_eq!(sig.args().unwrap().id, 5);
-        cam.remove_camera(5).await.unwrap();
-
         // Guest files copied for the host.
         let dir = std::env::temp_dir().join(format!("ada-live-files-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1525,147 +1112,6 @@ mod tests {
         let _ = std::process::Command::new("wl-copy")
             .arg("--clear")
             .status();
-    }
-
-    /// A client drive mounted by a session agent, used through the mount:
-    /// needs /dev/fuse and fusermount3.
-    #[tokio::test(flavor = "multi_thread")]
-    #[ignore]
-    async fn client_drive() {
-        let (shared, clip_rx) = Shared::new(MouseHandle::detached(), None);
-        tokio::spawn(clip_forwarder(shared.clone(), clip_rx));
-        let host = host_client(shared.clone()).await;
-        let client = std::env::temp_dir().join(format!("ada-client-drive-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&client);
-        std::fs::create_dir_all(client.join("docs")).unwrap();
-        std::fs::write(client.join("docs/readme.txt"), b"from the client").unwrap();
-
-        *shared.active.lock().unwrap() = logind::Active {
-            id: "1".into(),
-            uid: Some(rustix::process::getuid().as_raw()),
-            locked: false,
-            user: true,
-        };
-        let (a, b) = tokio::net::UnixStream::pair().unwrap();
-        tokio::spawn(agents::serve(shared.clone(), 1, a));
-        let _agent = crate::session::test_agent(b, None).await;
-        for _ in 0..100 {
-            if shared.current().is_some() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-
-        let drive = proto::DriveProxy::builder(&host)
-            .cache_properties(zbus::proxy::CacheProperties::No)
-            .build()
-            .await
-            .unwrap();
-        let mount = std::path::PathBuf::from(drive.add_drive(4, "C", "C on test").await.unwrap());
-        assert!(mount.ends_with("C on test"), "{}", mount.display());
-
-        let m = mount.clone();
-        let c = client.clone();
-        tokio::task::spawn_blocking(move || {
-            use std::io::Write;
-            // Read a client file.
-            assert_eq!(
-                std::fs::read(m.join("docs/readme.txt")).unwrap(),
-                b"from the client"
-            );
-            assert!(std::fs::metadata(m.join("missing")).is_err());
-            // Write a new one, larger than one request, and append.
-            let big: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
-            std::fs::write(m.join("docs/big.bin"), &big).unwrap();
-            assert_eq!(std::fs::read(c.join("docs/big.bin")).unwrap(), big);
-            let mut f = std::fs::OpenOptions::new()
-                .append(true)
-                .open(m.join("docs/readme.txt"))
-                .unwrap();
-            f.write_all(b"!").unwrap();
-            drop(f);
-            assert_eq!(
-                std::fs::read(c.join("docs/readme.txt")).unwrap(),
-                b"from the client!"
-            );
-            // Folders, renames, listing, truncation.
-            std::fs::create_dir(m.join("new")).unwrap();
-            std::fs::rename(m.join("docs/big.bin"), m.join("new/moved.bin")).unwrap();
-            assert!(c.join("new/moved.bin").exists());
-            let mut names: Vec<_> = std::fs::read_dir(m.join("new"))
-                .unwrap()
-                .map(|e| e.unwrap().file_name().into_string().unwrap())
-                .collect();
-            names.sort();
-            assert_eq!(names, ["moved.bin"]);
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open(m.join("new/moved.bin"))
-                .unwrap()
-                .set_len(10)
-                .unwrap();
-            assert_eq!(
-                std::fs::metadata(m.join("new/moved.bin")).unwrap().len(),
-                10
-            );
-            // A file saved by replacing it, as editors do.
-            std::fs::write(m.join("docs/.readme.tmp"), b"saved").unwrap();
-            std::fs::rename(m.join("docs/.readme.tmp"), m.join("docs/readme.txt")).unwrap();
-            assert_eq!(std::fs::read(m.join("docs/readme.txt")).unwrap(), b"saved");
-            // Read-only, as the client's attribute.
-            let mut p = std::fs::metadata(m.join("docs/readme.txt"))
-                .unwrap()
-                .permissions();
-            p.set_readonly(true);
-            std::fs::set_permissions(m.join("docs/readme.txt"), p).unwrap();
-            assert!(
-                std::fs::metadata(c.join("docs/readme.txt"))
-                    .unwrap()
-                    .permissions()
-                    .readonly()
-            );
-            let mut p = std::fs::metadata(m.join("docs/readme.txt"))
-                .unwrap()
-                .permissions();
-            #[allow(clippy::permissions_set_readonly_false)]
-            p.set_readonly(false);
-            std::fs::set_permissions(m.join("docs/readme.txt"), p).unwrap();
-            // Deletions; a folder with files stays.
-            assert!(std::fs::remove_dir(m.join("new")).is_err());
-            std::fs::remove_file(m.join("new/moved.bin")).unwrap();
-            std::fs::remove_dir(m.join("new")).unwrap();
-            assert!(!c.join("new").exists());
-            // Volume size.
-            let st = rustix::fs::statvfs(&m).unwrap();
-            assert_eq!(st.f_blocks * st.f_frsize, 1 << 30);
-        })
-        .await
-        .unwrap();
-
-        // A change made on the client shows at once.
-        std::fs::write(client.join("docs/later.txt"), b"x").unwrap();
-        drive
-            .changed(
-                4,
-                vec![(proto::drive::action::ADDED, "docs\\later.txt".into())],
-            )
-            .await
-            .unwrap();
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let m = mount.clone();
-        tokio::task::spawn_blocking(move || assert!(m.join("docs/later.txt").exists()))
-            .await
-            .unwrap();
-
-        drive.remove_drive(4).await.unwrap();
-        for _ in 0..100 {
-            if !mount.exists() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert!(!mount.exists(), "unmounted and removed");
-        std::fs::remove_dir_all(&client).unwrap();
     }
 
     /// A job through the real CUPS backend (as CUPS runs it) to the host,

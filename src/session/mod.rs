@@ -3,19 +3,15 @@
 //! The session agent: runs as the user of a graphical session, connects to
 //! the daemon ([`crate::ipc::SOCKET`]) and does what needs the user's
 //! desktop: the clipboard, the monitor layout, files sent by the host,
-//! desktop effects.
+//! desktop effects, the user's consent.
 
-pub(crate) mod camera;
 mod clipboard;
 mod consent;
-pub(crate) mod decoder;
-mod drives;
 mod effects;
 pub(crate) mod filelist;
 mod filexfer;
 mod gnome;
 mod hostfiles;
-mod places;
 mod wayland;
 
 use std::io::Write;
@@ -72,10 +68,6 @@ struct State {
     pasted: tokio::sync::Mutex<Option<(u32, Vec<PathBuf>)>>,
     /// The next `LockClipData` id for the host's lists.
     next_lock: AtomicU32,
-    /// The client cameras; unset without PipeWire.
-    cameras: OnceLock<camera::Cameras>,
-    /// The client drives; unset without a home directory.
-    drives: OnceLock<Arc<drives::Drives>>,
 }
 
 impl State {
@@ -92,8 +84,6 @@ impl State {
             host_files: OnceLock::new(),
             pasted: tokio::sync::Mutex::new(None),
             next_lock: AtomicU32::new(0),
-            cameras: OnceLock::new(),
-            drives: OnceLock::new(),
         }
     }
 
@@ -402,142 +392,7 @@ impl SessionIface {
         if let Some(files) = self.0.host_files.get() {
             files.clear();
         }
-        if let Some(cameras) = self.0.cameras.get() {
-            cameras.remove_all();
-        }
-        if let Some(drives) = self.0.drives.get() {
-            drives.remove_all();
-        }
         self.clipboard_release().await;
-    }
-}
-
-struct DriveIface(Arc<State>);
-
-/// `spawn = false`: changes come after the drive was mounted.
-#[zbus::interface(name = "fr.ameleo.DisplayAgent.Drive1", spawn = false)]
-impl DriveIface {
-    async fn drive_add(
-        &self,
-        #[zbus(connection)] conn: &zbus::Connection,
-        id: u32,
-        name: &str,
-        label: &str,
-    ) -> proto::Result<String> {
-        let host = crate::ipc::HostDriveProxy::builder(conn)
-            .cache_properties(CacheProperties::No)
-            .build()
-            .await?;
-        let drives = self
-            .0
-            .drives
-            .get()
-            .cloned()
-            .ok_or_else(|| Error::Failed("no client drives in this session".into()))?;
-        let (name, label) = (name.to_string(), label.to_string());
-        tokio::task::spawn_blocking(move || drives.add(host, id, &name, &label))
-            .await
-            .map_err(|e| Error::Failed(e.to_string()))?
-            .map(|p| p.display().to_string())
-            .map_err(Error::Failed)
-    }
-
-    fn drive_remove(&self, id: u32) {
-        if let Some(drives) = self.0.drives.get() {
-            drives.remove(id);
-        }
-    }
-
-    fn drive_remove_all(&self) {
-        if let Some(drives) = self.0.drives.get() {
-            drives.remove_all();
-        }
-    }
-
-    fn drive_changed(&self, id: u32, changes: Vec<proto::drive::Change>) {
-        if let Some(drives) = self.0.drives.get() {
-            drives.changed(id, &changes);
-        }
-    }
-}
-
-/// The client drives, ready before the daemon may ask for one; what a
-/// killed agent left is cleaned up first.
-async fn start_drives(state: &State, root: Option<PathBuf>, places: Option<PathBuf>) {
-    let Some(root) = root else {
-        tracing::warn!("no home directory: no client drives");
-        return;
-    };
-    let drives = tokio::task::spawn_blocking(move || drives::Drives::new(root, places))
-        .await
-        .expect("no panic");
-    let _ = state.drives.set(Arc::new(drives));
-}
-
-/// Unmounts the client drives and waits until they are.
-async fn stop_drives(state: &State) {
-    if let Some(drives) = state.drives.get() {
-        let pending = drives.remove_all();
-        let _ = tokio::task::spawn_blocking(move || {
-            for t in pending {
-                let _ = t.join();
-            }
-        })
-        .await;
-    }
-}
-
-struct CameraIface(Arc<State>);
-
-/// `spawn = false`: calls are handled in arrival order, so frames never
-/// overtake each other. Only `CameraAdd` waits, briefly, for PipeWire.
-#[zbus::interface(name = "fr.ameleo.DisplayAgent.Camera1", spawn = false)]
-impl CameraIface {
-    async fn camera_add(
-        &self,
-        id: u32,
-        name: &str,
-        formats: Vec<(u32, u32, u32, u32)>,
-    ) -> proto::Result<()> {
-        let cameras = self
-            .0
-            .cameras
-            .get()
-            .ok_or_else(|| Error::Failed("no PipeWire in this session".into()))?;
-        cameras
-            .add(id, name.to_string(), formats)
-            .await
-            .map_err(Error::Failed)
-    }
-
-    fn camera_remove(&self, id: u32) {
-        if let Some(cameras) = self.0.cameras.get() {
-            cameras.remove(id);
-        }
-    }
-
-    fn camera_remove_all(&self) {
-        if let Some(cameras) = self.0.cameras.get() {
-            cameras.remove_all();
-        }
-    }
-
-    fn camera_controls(&self, id: u32, controls: Vec<camera::Control>) {
-        if let Some(cameras) = self.0.cameras.get() {
-            cameras.set_controls(id, controls);
-        }
-    }
-
-    fn camera_control_value(&self, id: u32, set: u8, property: u8, mode: u8, value: i32) {
-        if let Some(cameras) = self.0.cameras.get() {
-            cameras.control_value(id, set, property, mode, value);
-        }
-    }
-
-    fn camera_frame(&self, id: u32, data: Vec<u8>) {
-        if let Some(cameras) = self.0.cameras.get() {
-            cameras.push(id, data);
-        }
     }
 }
 
@@ -676,23 +531,11 @@ pub async fn run() -> Result<()> {
     };
     let (consent_tx, consent_rx) = mpsc::unbounded_channel();
     let state = Arc::new(State::new(clip, None));
-    let (camera_tx, mut camera_events) = mpsc::unbounded_channel();
-    match camera::Cameras::spawn(camera_tx) {
-        Ok(c) => {
-            let _ = state.cameras.set(c);
-        }
-        Err(e) => tracing::warn!("no client cameras: {e:#}"),
-    }
-
-    start_drives(&state, drives::default_root(), places::default_file()).await;
-
     let stream = connect_daemon().await;
     let conn =
         zbus::connection::Builder::unix_stream(stream.into_std().expect("a connected socket"))
             .p2p()
             .serve_at(SESSION_PATH, SessionIface(state.clone()))
-            .serve_at(SESSION_PATH, CameraIface(state.clone()))
-            .serve_at(SESSION_PATH, DriveIface(state.clone()))
             .serve_at(SESSION_PATH, consent::ConsentIface(consent_tx))
             .build()
             .await?;
@@ -705,7 +548,6 @@ pub async fn run() -> Result<()> {
     tokio::spawn(consent::run(consent_rx, daemon.clone(), border));
     mount_host_files(&state, daemon);
 
-    let mut streams = CameraStreams::default();
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     loop {
         tokio::select! {
@@ -726,80 +568,12 @@ pub async fn run() -> Result<()> {
                     tokio::spawn(paste(state.clone(), mime, fd));
                 }
             },
-            Some(ev) = camera_events.recv() => match ev {
-                camera::Event::Stream { id, format } => {
-                    streams.change(id, format, &state);
-                }
-                camera::Event::KeyFrame { id } => {
-                    if let Err(e) = state.daemon().camera_key_frame(id).await {
-                        tracing::warn!("cannot send a camera event: {e}");
-                    }
-                }
-                camera::Event::Control { id, set, property, mode, value } => {
-                    let res = state.daemon().camera_control(id, set, property, mode, value).await;
-                    if let Err(e) = res {
-                        tracing::warn!("cannot send a camera control: {e}");
-                    }
-                }
-            },
             _ = conn.closed() => {
-                // The drives cannot reach the client anymore.
-                stop_drives(&state).await;
                 anyhow::bail!("the daemon closed the connection");
             }
             _ = sigterm.recv() => {
                 tracing::info!("stopping");
-                stop_drives(&state).await;
                 return Ok(());
-            }
-        }
-    }
-}
-
-/// How long a camera stays started after its app paused it: apps pause and
-/// start again while they settle on a format, the host need not know.
-const STREAM_STOP_DELAY: Duration = Duration::from_millis(500);
-
-/// The camera stream states told to the host, with a delay on stops.
-#[derive(Default)]
-struct CameraStreams {
-    /// The format the host was told, per camera.
-    told: Arc<Mutex<std::collections::HashMap<u32, u32>>>,
-    /// Stops not told yet.
-    pending: std::collections::HashMap<u32, tokio::task::JoinHandle<()>>,
-}
-
-impl CameraStreams {
-    fn change(&mut self, id: u32, format: Option<u32>, state: &Arc<State>) {
-        if let Some(stop) = self.pending.remove(&id) {
-            stop.abort();
-        }
-        let told = self.told.clone();
-        let state = state.clone();
-        match format {
-            Some(f) => {
-                if told.lock().unwrap().insert(id, f) == Some(f) {
-                    return; // started again in the same format
-                }
-                tokio::spawn(async move {
-                    tracing::info!(id, format = f, "camera stream started");
-                    if let Err(e) = state.daemon().camera_stream(id, f as i32).await {
-                        tracing::warn!("cannot send a camera event: {e}");
-                    }
-                });
-            }
-            None => {
-                let stop = tokio::spawn(async move {
-                    tokio::time::sleep(STREAM_STOP_DELAY).await;
-                    if told.lock().unwrap().remove(&id).is_none() {
-                        return;
-                    }
-                    tracing::info!(id, "camera stream stopped");
-                    if let Err(e) = state.daemon().camera_stream(id, -1).await {
-                        tracing::warn!("cannot send a camera event: {e}");
-                    }
-                });
-                self.pending.insert(id, stop);
             }
         }
     }
@@ -813,13 +587,10 @@ pub async fn test_agent(
     guest: Option<Vec<String>>,
 ) -> zbus::Connection {
     let state = Arc::new(State::new(Clip::None, guest));
-    let drives = std::env::temp_dir().join(format!("ada-drives-{}", std::process::id()));
-    start_drives(&state, Some(drives), None).await;
     let conn =
         zbus::connection::Builder::unix_stream(stream.into_std().expect("a connected socket"))
             .p2p()
             .serve_at(SESSION_PATH, SessionIface(state.clone()))
-            .serve_at(SESSION_PATH, DriveIface(state.clone()))
             .build()
             .await
             .unwrap();
