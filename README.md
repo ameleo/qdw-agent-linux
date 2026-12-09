@@ -61,11 +61,11 @@ package), and the client printers need CUPS and Ghostscript.
 
 ## Installing in the guest
 
-On Fedora, install the RPM of the
+On Fedora 44 or 45, install the RPM of your release (`fc44` or `fc45`) from the
 [releases page](https://github.com/ameleo/qdw-agent-linux/releases):
 
 ```
-sudo dnf install ./ameleo-display-agent-0.1.0-1.fc44.x86_64.rpm
+sudo dnf install ./ameleo-display-agent-0.3.0-1.fc45.x86_64.rpm
 ```
 
 It brings CUPS, Ghostscript and FUSE with it. The package enables the session agent for the

@@ -1,7 +1,7 @@
 name: Release
 
-# A tag v<version> builds the agent's RPM and source RPM for Fedora and publishes them in a
-# GitHub release.
+# A tag v<version> builds the agent's RPM and source RPM for each supported Fedora release and
+# publishes them in a GitHub release.
 on:
   push:
     tags: ['v*']
@@ -11,8 +11,11 @@ permissions:
 
 jobs:
   rpm:
+    strategy:
+      matrix:
+        fedora: [44, 45]
     runs-on: ubuntu-24.04
-    container: fedora:44
+    container: fedora:${{ matrix.fedora }}
     timeout-minutes: 45
     steps:
       - name: Build dependencies
@@ -31,7 +34,7 @@ jobs:
           cp target/rpm/RPMS/x86_64/*.rpm target/rpm/SRPMS/*.rpm dist/
       - uses: actions/upload-artifact@v7
         with:
-          name: rpm
+          name: rpm-fc${{ matrix.fedora }}
           path: dist/*.rpm
           if-no-files-found: error
 
@@ -45,7 +48,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: rpm
+          pattern: rpm-*
+          merge-multiple: true
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
