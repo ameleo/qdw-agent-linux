@@ -17,7 +17,7 @@ jobs:
     steps:
       - name: Build dependencies
         # Git first: the checkout is then a repository, which `make rpm` archives.
-        run: dnf install -y git make rpm-build cargo rust clang pipewire-devel systemd-rpm-macros
+        run: dnf install -y git make rpm-build cargo rust systemd-rpm-macros
       - uses: actions/checkout@v7
       - name: The tag is the crate's version
         run: |

@@ -7,8 +7,9 @@ and one versioned D-Bus interface per feature, as defined by
 agent is [qdw-agent-win](https://github.com/ameleo/qdw-agent-win).
 
 It provides the absolute mouse, the clipboard (text, images and files), the file transfer to
-Downloads, the client cameras, drives and printers, the display effects, and the signed-in user's
-consent before someone views or controls the session.
+Downloads, the client printers, the display effects, and the signed-in user's consent before
+someone views or controls the session. Client cameras reach the guest as QEMU USB devices, not
+through the agent.
 
 ## QEMU setup
 
@@ -32,7 +33,7 @@ spice-vdagent have:
 | Role | Role in the guest |
 |---|---|
 | `ameleo-display-agent daemon` | The system service, run as root: the port, the host's D-Bus session, the pointer and the session lock |
-| `ameleo-display-agent session` | The session agent, run as the user in each graphical session: the clipboard, the monitor layout, the client cameras and drives, files sent by the host and the desktop effects |
+| `ameleo-display-agent session` | The session agent, run as the user in each graphical session: the clipboard, the monitor layout, files sent by the host, the desktop effects and the user's consent |
 
 The modules of `src`, by feature:
 
@@ -41,7 +42,7 @@ The modules of `src`, by feature:
 | `main`, `ipc` | The entry point, and the private D-Bus interfaces between the daemon and the session agents |
 | `channel/` | The virtio-serial port and the D-Bus sessions on it |
 | `daemon/` | The host's interfaces, the uinput pointer, logind and the session agents |
-| `session/` | The clipboard (Wayland or GNOME Shell), the file clipboard, the client cameras (PipeWire), the client drives (FUSE), the monitors, file transfer, desktop effects and the user's consent (notifications, border) |
+| `session/` | The clipboard (Wayland or GNOME Shell), the file clipboard, the monitors, file transfer, desktop effects and the user's consent (notifications, border) |
 | `cups_backend` | The `ameleo` CUPS backend, which hands the client printers' jobs to the daemon |
 
 `gnome-shell-extension/` holds the GNOME Shell extension that gives the clipboard to the agent
@@ -49,18 +50,14 @@ on GNOME and draws the consent border there, and `packaging/` the systemd units,
 
 ## Building
 
-With stable Rust, PipeWire's development files and libclang (Fedora: `pipewire-devel` and
-`clang`; Debian and Ubuntu: `libpipewire-0.3-dev` and `clang`):
+With stable Rust:
 
 ```
 make
 ```
 
-At run time, the client cameras need PipeWire and the Cisco OpenH264 library (Fedora: the
-`openh264` package, from the `fedora-cisco-openh264` repository that Fedora enables by default),
-version 2.6 or later. Without it, the agent works, but `AddCamera` fails. The file clipboard and
-the client drives need FUSE 3 (`/dev/fuse` and `fusermount3`, from the `fuse3` package). The
-client printers need CUPS and Ghostscript.
+At run time, the file clipboard needs FUSE 3 (`/dev/fuse` and `fusermount3`, from the `fuse3`
+package), and the client printers need CUPS and Ghostscript.
 
 ## Installing in the guest
 
@@ -71,8 +68,7 @@ On Fedora, install the RPM of the
 sudo dnf install ./ameleo-display-agent-0.1.0-1.fc44.x86_64.rpm
 ```
 
-It brings CUPS, Ghostscript and FUSE with it; the client cameras also need `openh264`, from
-the `fedora-cisco-openh264` repository. The package enables the session agent for the
+It brings CUPS, Ghostscript and FUSE with it. The package enables the session agent for the
 graphical sessions of every user and starts the daemon if the agent port is there.
 `make rpm` builds the RPM and the source RPM from the Git tree, in `target/rpm`.
 
@@ -125,8 +121,6 @@ sudo AMELEO_DISPLAY_AGENT_LOG=debug ameleo-display-agent daemon
 | Variable | Default | Effect |
 |---|---|---|
 | `AMELEO_DISPLAY_AGENT_LOG` | `info` | The `tracing` filter, such as `debug` or `debug,ameleo_display_agent::daemon::host=trace` (to see pointer events) |
-| `AMELEO_DISPLAY_AGENT_CAMERA_DUMP` | unset | A directory where the session agent saves each client camera's H.264 stream as it comes (`camera-<id>.h264`), to look into a camera problem |
-| `AMELEO_DISPLAY_AGENT_DRIVES` | `~/client-drives` | The folder where the session agent mounts the client drives |
 | `AMELEO_DISPLAY_AGENT_SOCKET` | `/run/ameleo-display-agent/session.sock` | The socket between the daemon and the session agents, for development |
 
 To set them for the services, use `systemctl edit` and add `Environment=` lines under
@@ -149,9 +143,8 @@ interfaces for hosts. This section describes how this agent implements them in L
   whether the session is locked. On `Agent1.Reset`, it locks that session.
 * **Session agents.** Each graphical session runs a session agent as its user. It connects to
   the daemon on `/run/ameleo-display-agent/session.sock`, with a peer-to-peer D-Bus connection:
-  the daemon serves `fr.ameleo.DisplayAgent.Daemon1` and `fr.ameleo.DisplayAgent.HostDrive1`,
-  and the session agent serves `fr.ameleo.DisplayAgent.Session1`, `fr.ameleo.DisplayAgent.Camera1`
-  and `fr.ameleo.DisplayAgent.Drive1` (see `src/ipc.rs`).
+  the daemon serves `fr.ameleo.DisplayAgent.Daemon1`, and the session agent serves
+  `fr.ameleo.DisplayAgent.Session1` and `fr.ameleo.DisplayAgent.Consent1` (see `src/ipc.rs`).
 * **One user.** The daemon knows the user of each session agent from the socket. Only the agent
   of the user in front of the screen gets the host's requests; the agents of other users get
   nothing.
@@ -211,70 +204,6 @@ host that bridges an RDP client passes them on as they are.
 * **Lock.** The host cannot read the guest files while the session is locked.
 
 Without FUSE (`/dev/fuse` and `fusermount3`), host files cannot be pasted; the rest works.
-
-### Cameras
-
-Each client camera becomes a PipeWire camera of the user's session, named after the client
-camera: a node of class `Video/Source` and role `Camera`. The apps that use cameras through
-PipeWire or the camera portal list it, such as Firefox, Chromium, OBS and GNOME Snapshot.
-
-* **Formats.** The node offers the formats of `AddCamera` as raw I420 video. When an app starts
-  the camera, the agent sends `StreamRequested` with the format the app chose; when the last app
-  stops it, `StreamStopped`. Apps often pause and start again while they settle on a format: a
-  stop is told to the host only after half a second.
-* **Decoding.** The agent decodes the H.264 stream in the guest with the system's Cisco OpenH264
-  library, loaded at run time, so that no codec is built into the agent. Each picture drives the
-  node at the client's frame rate: the node moves the graph's clock on and stamps the picture
-  with its time, because apps such as GNOME Snapshot show pictures by that clock. While an app
-  has not taken the last picture, a newer one replaces it instead of piling up. When the decoder lost track (a stream that does not start on
-  an IDR, or a frame dropped because the decoder is behind), the agent sends `KeyFrameNeeded`,
-  at most once a second.
-* **The decoder's sandbox.** The stream comes from the client as it is, so the decoder does not
-  run in the session agent. Each camera has its own decoder process,
-  `ameleo-display-agent camera-decoder`, which loads OpenH264 and then locks itself down
-  before it reads any frame. It cannot reach any file or the network (Landlock), it may only
-  make the system calls of memory, of its pipes and of time (seccomp), it cannot gain
-  privileges, and it is limited to 1 GiB of memory and no new process. It dies with the agent.
-  The agent checks the size of each picture before reading it, and kills a decoder that breaks
-  the protocol or takes more than 2 seconds for a frame. The next frame starts a new decoder,
-  from the next key frame.
-* **Sessions.** The cameras are in the session of the user in front of the screen. When another
-  user's session becomes active, they move to it, and the host is told that they stopped.
-* **Apps that use V4L2 directly.** Apps that open `/dev/video*` themselves do not see PipeWire
-  cameras. PipeWire's `pw-v4l2` wrapper gives them the PipeWire cameras:
-  `pw-v4l2 <app>`.
-* **Controls.** The client's controls (`SetControls`) become properties of the node, as
-  PipeWire's own V4L2 cameras have them: brightness, contrast, hue, exposure, white balance,
-  focus, pan, tilt, zoom..., each with an automatic mode switch when the client has one. Apps that
-  set camera properties through PipeWire, such as OBS, show them, and `pw-v4l2` gives them to
-  V4L2 apps. When an app changes one, the agent sends `ControlRequested`; the node shows the new
-  value when the host answers with `ControlValue`.
-
-### Drives
-
-Each client drive becomes a folder of `~/client-drives`, named after the drive's label (`C on
-PC-CLIENT`); `AddDrive` returns its path. GNOME Files shows it in its sidebar, as it does for
-mounts in the home folder. On Plasma, the agent adds it to the Places of Dolphin and the file
-dialogs (`~/.local/share/user-places.xbel`) and removes it with the drive: Dolphin's Devices
-list only disks and a few network file systems.
-
-* **FUSE.** The session agent mounts each drive as a FUSE file system of the user, which other
-  users cannot see. Every operation of a guest app becomes one call of `Host.Drive1`, through
-  the daemon: nothing of the client's files is copied into the guest. The open goes to the
-  client with sharing for everyone, since Linux apps do not ask for sharing modes, so the
-  client's file system decides on existing files and folders.
-* **Attributes.** A file the client marks read-only shows without write permission, and
-  `chmod` sets or clears that attribute. Files and folders belong to the user.
-* **Caches.** RDPDR gives one directory entry per round trip, so the agent trusts what the
-  client said of a file or a folder for 5 seconds. The client's changes (`Changed`) and the
-  user's own changes through the drive drop what the agent knew at once.
-* **Sessions.** The drives are mounted in the session of the user in front of the screen. When
-  another user's session becomes active, they move to it.
-* **End.** `RemoveDrive`, `Agent1.Reset` and stopping the session agent unmount the drives, even
-  while an app still uses them: the app then gets errors. A session agent that was killed
-  leaves its mounts behind; the next one unmounts them.
-
-Without FUSE, `AddDrive` fails; the rest works.
 
 ### Printers
 
@@ -358,7 +287,7 @@ the session agent of that user only shows the request and tells the answer.
 | Absolute mouse through uinput, multiple monitors | Same, with the layout of the Wayland compositors, HiDPI and fractional scaling, plus the horizontal wheel and high resolution scrolling |
 | Clipboard text and images, on X11 and partly on Wayland | Text, PNG and BMP on Wayland: GNOME, Plasma and wlroots |
 | Clipboard file lists through spice-webdavd | Replaced by the MS-RDPECLIP file clipboard, both ways, without webdavd: host files are read on demand through FUSE |
-| Folder sharing through spice-webdavd | Replaced by the client drives (MS-RDPEFS), mounted with FUSE |
+| Folder sharing through spice-webdavd | **Left out on purpose**: giving the guest the client's file systems is too great a risk |
 | File transfer to Downloads, `name (n).ext` | Same, with flow control through method replies; refused while the session is locked |
 | Reset when the client disconnects | `Agent1.Reset()`, which also locks the session, done implicitly on every new session |
 | Monitor configuration | **Left out on purpose**: the layout belongs to the display driver and the compositor |

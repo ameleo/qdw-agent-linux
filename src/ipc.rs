@@ -8,11 +8,11 @@
 //! (`EXTERNAL` authentication, so it knows the agent's uid and pid). On it:
 //!
 //! * the session agent serves [`SESSION_PATH`] (`fr.ameleo.DisplayAgent.Session1`):
-//!   what the host asks of the user's desktop (clipboard, files, effects);
+//!   what the host asks of the user's desktop (clipboard, files, effects,
+//!   consent);
 //! * the daemon serves [`DAEMON_PATH`] (`fr.ameleo.DisplayAgent.Daemon1`):
 //!   what the desktop tells the host (clipboard changes, pastes of host
-//!   data, the monitor layout for the pointer), and
-//!   `fr.ameleo.DisplayAgent.HostDrive1`: the client drives' files.
+//!   data, the monitor layout for the pointer, the user's consent answers).
 //!
 //! Only the agent of the active session of seat0 gets host requests.
 
@@ -138,20 +138,6 @@ pub trait Daemon {
         clip_data_id: u32,
         has_clip_data_id: bool,
     ) -> zbus::Result<Vec<u8>>;
-    /// An app started client camera `id` in `format` (index into its
-    /// formats), or stopped it (`-1`).
-    fn camera_stream(&self, id: u32, format: i32) -> zbus::Result<()>;
-    /// The decoder of camera `id` needs an IDR.
-    fn camera_key_frame(&self, id: u32) -> zbus::Result<()>;
-    /// An app changed a control of camera `id` (`ControlRequested`).
-    fn camera_control(
-        &self,
-        id: u32,
-        set: u8,
-        property: u8,
-        mode: u8,
-        value: i32,
-    ) -> zbus::Result<()>;
     /// A guest app pastes host data: `Host.Clipboard1.Request`.
     fn host_clipboard_request(
         &self,
@@ -181,123 +167,6 @@ pub trait SessionConsent {
     fn withdraw(&self, id: u32) -> zbus::Result<()>;
     /// The consents granted now, `(id, kind, who)`: none ends the display.
     fn show(&self, granted: Vec<(u32, u32, String)>) -> zbus::Result<()>;
-}
-
-/// The client cameras of the session agent, on [`SESSION_PATH`]. Its own
-/// interface, served in call order: frames must not overtake each other.
-#[zbus::proxy(
-    interface = "fr.ameleo.DisplayAgent.Camera1",
-    default_service = "fr.ameleo.DisplayAgent.Session",
-    default_path = "/fr/ameleo/DisplayAgent/Session"
-)]
-pub trait SessionCamera {
-    /// `formats`: `(width, height, fps numerator, fps denominator)`.
-    fn camera_add(
-        &self,
-        id: u32,
-        name: &str,
-        formats: Vec<(u32, u32, u32, u32)>,
-    ) -> zbus::Result<()>;
-    fn camera_remove(&self, id: u32) -> zbus::Result<()>;
-    fn camera_remove_all(&self) -> zbus::Result<()>;
-    /// The client's controls, see `proto::Camera::set_controls`.
-    fn camera_controls(
-        &self,
-        id: u32,
-        controls: Vec<proto::camera_control::Control>,
-    ) -> zbus::Result<()>;
-    /// What a control is now (`ControlValue`).
-    fn camera_control_value(
-        &self,
-        id: u32,
-        set: u8,
-        property: u8,
-        mode: u8,
-        value: i32,
-    ) -> zbus::Result<()>;
-    /// One H.264 access unit.
-    #[zbus(no_reply)]
-    fn camera_frame(&self, id: u32, data: Vec<u8>) -> zbus::Result<()>;
-}
-
-/// The client drives of the session agent, on [`SESSION_PATH`].
-#[zbus::proxy(
-    interface = "fr.ameleo.DisplayAgent.Drive1",
-    default_service = "fr.ameleo.DisplayAgent.Session",
-    default_path = "/fr/ameleo/DisplayAgent/Session"
-)]
-pub trait SessionDrive {
-    /// Mounts client drive `id`; returns its mount point.
-    fn drive_add(&self, id: u32, name: &str, label: &str) -> zbus::Result<String>;
-    fn drive_remove(&self, id: u32) -> zbus::Result<()>;
-    fn drive_remove_all(&self) -> zbus::Result<()>;
-    /// Changes made on the client, see `proto::Drive::changed`.
-    fn drive_changed(&self, id: u32, changes: Vec<proto::drive::Change>) -> zbus::Result<()>;
-}
-
-/// `Host.Drive1`, through the daemon, on [`DAEMON_PATH`]: the same methods,
-/// for the active agent only. A D-Bus error means the client could not be
-/// asked (see `proto::HostDrive`).
-#[zbus::proxy(
-    interface = "fr.ameleo.DisplayAgent.HostDrive1",
-    default_service = "fr.ameleo.DisplayAgent.Daemon",
-    default_path = "/fr/ameleo/DisplayAgent/Daemon"
-)]
-pub trait HostDrive {
-    #[allow(clippy::too_many_arguments)]
-    fn open(
-        &self,
-        drive_id: u32,
-        path: &str,
-        desired_access: u32,
-        file_attributes: u32,
-        share_access: u32,
-        create_disposition: u32,
-        create_options: u32,
-    ) -> zbus::Result<(u32, u32, u32)>;
-    fn close(&self, drive_id: u32, file_id: u32) -> zbus::Result<u32>;
-    fn read(
-        &self,
-        drive_id: u32,
-        file_id: u32,
-        offset: u64,
-        length: u32,
-    ) -> zbus::Result<(u32, Vec<u8>)>;
-    fn write(
-        &self,
-        drive_id: u32,
-        file_id: u32,
-        offset: u64,
-        data: Vec<u8>,
-    ) -> zbus::Result<(u32, u32)>;
-    fn flush(&self, drive_id: u32, file_id: u32) -> zbus::Result<u32>;
-    fn query(&self, drive_id: u32, file_id: u32) -> zbus::Result<(u32, proto::drive::Entry)>;
-    fn set_basic(
-        &self,
-        drive_id: u32,
-        file_id: u32,
-        attributes: u32,
-        creation_time: u64,
-        last_access_time: u64,
-        last_write_time: u64,
-    ) -> zbus::Result<u32>;
-    fn set_size(
-        &self,
-        drive_id: u32,
-        file_id: u32,
-        size: u64,
-        allocation: bool,
-    ) -> zbus::Result<u32>;
-    fn set_delete(&self, drive_id: u32, file_id: u32, delete: bool) -> zbus::Result<u32>;
-    fn rename(
-        &self,
-        drive_id: u32,
-        file_id: u32,
-        new_path: &str,
-        replace: bool,
-    ) -> zbus::Result<u32>;
-    fn list(&self, drive_id: u32, path: &str) -> zbus::Result<(u32, Vec<proto::drive::Entry>)>;
-    fn volume(&self, drive_id: u32) -> zbus::Result<(u32, u64, u64, String, String)>;
 }
 
 /// An error of the other side, as the protocol error it was.

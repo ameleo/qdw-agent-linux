@@ -10,6 +10,11 @@ This file lists the changes in each release. The builds are available on the
   renamed ameleo-display-protocol. What is installed keeps its names: the program
   `ameleo-display-agent`, its package, its systemd units, its udev rules and its GNOME Shell
   extension.
+- **Client cameras and drives removed:** the agent no longer serves `Camera1` and `Drive1`. A
+  client camera now reaches the guest as a QEMU USB device, which every app sees as a real
+  camera, without a virtual camera in the session. Client drives are dropped: giving the guest
+  the client's file systems was too great a risk. The PipeWire and OpenH264 dependencies and the
+  decoder's sandbox go with them; FUSE stays for host files pasted in the guest.
 
 ## 0.2.0 — 2026-12-05
 
