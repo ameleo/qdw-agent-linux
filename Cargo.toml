@@ -1,6 +1,6 @@
 [package]
 name = "qdw-agent"
-version = "0.3.0"
+version = "0.7.0"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "Linux guest agent for QEMU -display dbus: peer-to-peer D-Bus over virtio-serial"
