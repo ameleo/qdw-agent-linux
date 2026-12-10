@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The system daemon: owns the virtio-serial port, serves the host's D-Bus
-//! session on it, injects the pointer, and hands the rest to the session
-//! agent of the user in front of the screen.
+//! session on it, follows the seat0 session, and hands the rest to the
+//! session agent of the user in front of the screen.
 
 mod agents;
 mod consent;
 mod host;
 mod logind;
-mod mouse;
 pub(crate) mod printcaps;
 mod printers;
 mod xps;
@@ -29,9 +28,8 @@ use crate::channel::transport;
 use agents::Agent;
 use host::{
     AgentIface, ClipboardIface, ConsentIface, DisplayIface, FileClipboardIface, FileTransferIface,
-    MouseIface, PrinterIface,
+    PrinterIface,
 };
-use mouse::MouseHandle;
 
 /// Longest wait for one call to the host or to a session agent.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(55);
@@ -105,7 +103,6 @@ struct Transfer {
 }
 
 pub struct Shared {
-    pub mouse: MouseHandle,
     /// The active session is locked, or no user session is active.
     pub locked: AtomicBool,
     pub max_clipboard: AtomicI32,
@@ -135,13 +132,9 @@ pub struct Shared {
 }
 
 impl Shared {
-    fn new(
-        mouse: MouseHandle,
-        logind: Option<Arc<logind::Logind>>,
-    ) -> (Arc<Self>, mpsc::UnboundedReceiver<ClipCmd>) {
+    fn new(logind: Option<Arc<logind::Logind>>) -> (Arc<Self>, mpsc::UnboundedReceiver<ClipCmd>) {
         let (clip, clip_rx) = mpsc::unbounded_channel();
         let shared = Arc::new(Self {
-            mouse,
             locked: AtomicBool::new(true),
             max_clipboard: AtomicI32::new(-1),
             active: Mutex::new(logind::Active {
@@ -205,7 +198,6 @@ impl Shared {
         // The agents remove theirs with the reset.
         self.printers.orphan_all();
         self.max_clipboard.store(-1, Ordering::Relaxed);
-        self.mouse.send(mouse::Cmd::ReleaseAll);
     }
 
     /// Tells every session agent to drop the host session's state, and
@@ -273,11 +265,6 @@ impl Shared {
             new = new.as_ref().map(|a| a.id),
             "active session agent"
         );
-        self.mouse.send(mouse::Cmd::Layout(
-            new.as_ref()
-                .map(|a| a.layout.lock().unwrap().clone())
-                .unwrap_or_default(),
-        ));
         self.guest_released.store(false, Ordering::Relaxed);
         let _ = self.clip.send(ClipCmd::Activated { old, new });
     }
@@ -406,8 +393,6 @@ struct HostSession {
 }
 
 pub async fn run() -> Result<()> {
-    let mouse =
-        mouse::spawn().map_err(|e| anyhow::anyhow!("cannot create the uinput pointer: {e}"))?;
     let logind = match logind::Logind::connect().await {
         Ok(l) => Some(Arc::new(l)),
         Err(e) => {
@@ -415,7 +400,7 @@ pub async fn run() -> Result<()> {
             None
         }
     };
-    let (shared, clip_rx) = Shared::new(mouse, logind.clone());
+    let (shared, clip_rx) = Shared::new(logind.clone());
     tokio::spawn(clip_forwarder(shared.clone(), clip_rx));
     agents::listen(shared.clone(), &crate::ipc::socket())?;
     shared.printers.cleanup().await;
@@ -519,9 +504,6 @@ pub async fn run() -> Result<()> {
             },
             _ = sigterm.recv() => {
                 tracing::info!("stopping");
-                shared.mouse.send(mouse::Cmd::ReleaseAll);
-                // Let the pointer thread release the buttons.
-                tokio::time::sleep(Duration::from_millis(50)).await;
                 return Ok(());
             },
         }
@@ -534,7 +516,6 @@ async fn build(split: transport::Split, shared: Arc<Shared>) -> zbus::Result<Con
         .p2p()
         .auth_mechanism(AuthMechanism::Anonymous)
         .serve_at(AGENT_PATH, AgentIface(shared.clone()))
-        .serve_at(AGENT_PATH, MouseIface(shared.clone()))
         .serve_at(AGENT_PATH, ClipboardIface(shared.clone()))
         .serve_at(AGENT_PATH, FileClipboardIface(shared.clone()))
         .serve_at(AGENT_PATH, PrinterIface(shared.clone()))
@@ -685,7 +666,7 @@ mod tests {
 
     #[tokio::test]
     async fn host_to_session_agent() {
-        let (shared, clip_rx) = Shared::new(MouseHandle::detached(), None);
+        let (shared, clip_rx) = Shared::new(None);
         tokio::spawn(clip_forwarder(shared.clone(), clip_rx));
         let host = host_client(shared.clone()).await;
         let cache = zbus::proxy::CacheProperties::No;
@@ -763,7 +744,7 @@ mod tests {
     #[tokio::test]
     async fn released_is_not_repeated() {
         use futures_util::StreamExt;
-        let (shared, _clip_rx) = Shared::new(MouseHandle::detached(), None);
+        let (shared, _clip_rx) = Shared::new(None);
         let host = host_client(shared.clone()).await;
         let cb = proto::ClipboardProxy::builder(&host)
             .cache_properties(zbus::proxy::CacheProperties::No)
@@ -842,7 +823,7 @@ mod tests {
 
     #[tokio::test]
     async fn consent() {
-        let (shared, clip_rx) = Shared::new(MouseHandle::detached(), None);
+        let (shared, clip_rx) = Shared::new(None);
         tokio::spawn(clip_forwarder(shared.clone(), clip_rx));
         let host = host_client(shared.clone()).await;
         let host_log = Log::default();
@@ -957,7 +938,7 @@ mod tests {
     #[ignore]
     async fn live_session_agent() {
         use futures_util::StreamExt;
-        let (shared, clip_rx) = Shared::new(MouseHandle::detached(), None);
+        let (shared, clip_rx) = Shared::new(None);
         tokio::spawn(clip_forwarder(shared.clone(), clip_rx));
         let host = host_client(shared.clone()).await;
         *shared.active.lock().unwrap() = logind::Active {
@@ -988,18 +969,12 @@ mod tests {
         .spawn()
         .unwrap();
         for _ in 0..300 {
-            if shared
-                .current()
-                .is_some_and(|a| !a.layout.lock().unwrap().is_empty())
-            {
+            if shared.current().is_some() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let agent = shared.current().expect("session agent connected");
-        let layout = agent.layout.lock().unwrap().clone();
-        eprintln!("layout: {layout:?}");
-        assert!(!layout.is_empty());
+        assert!(shared.current().is_some(), "session agent connected");
 
         // Host to guest: the host copies, a guest app pastes.
         let cb = proto::ClipboardProxy::builder(&host)
@@ -1120,7 +1095,7 @@ mod tests {
     #[ignore]
     async fn client_printer_job() {
         use std::io::Read;
-        let (shared, clip_rx) = Shared::new(MouseHandle::detached(), None);
+        let (shared, clip_rx) = Shared::new(None);
         tokio::spawn(clip_forwarder(shared.clone(), clip_rx));
         let host = host_client(shared.clone()).await;
         let caps = printcaps::Caps::new(printcaps::tests::CAPS, printcaps::tests::TICKET).unwrap();

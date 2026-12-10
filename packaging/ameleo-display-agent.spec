@@ -30,7 +30,7 @@ Requires:       fuse3
 %description
 The Linux guest agent of QEMU's -display dbus: it replaces spice-vdagent and implements the
 ameleo display protocol over the virtio-serial port fr.ameleo.agent.0. A system daemon owns the
-port and the pointer; a session agent in each Wayland session (GNOME, Plasma, wlroots) handles
+port; a session agent in each Wayland session (GNOME, Plasma, wlroots) handles
 the clipboard, files, client printers, the user's consent and the desktop effects.
 
 %prep
@@ -71,7 +71,6 @@ udevadm control --reload >/dev/null 2>&1 || :
 %{_unitdir}/ameleo-display-agent.service
 %{_userunitdir}/ameleo-display-agent-session.service
 %{_udevrulesdir}/60-ameleo-display-agent.rules
-%{_modulesloaddir}/ameleo-display-agent.conf
 %{_datadir}/gnome-shell/extensions/ameleo-display-agent@ameleo.fr/
 %{_prefix}/lib/cups/backend/ameleo
 

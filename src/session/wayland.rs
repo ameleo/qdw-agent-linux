@@ -2,8 +2,6 @@
 
 //! The Wayland side of the session agent, on its own thread:
 //!
-//! * the monitors (`wl_output` with `xdg_output`): where the compositor put
-//!   each virtio-gpu head, for the pointer;
 //! * the clipboard through a data control protocol (`ext-data-control-v1`,
 //!   or `wlr-data-control-unstable-v1`), which KWin and the wlroots
 //!   compositors offer to clients without a window. Mutter has neither: on
@@ -30,11 +28,8 @@ use wayland_client::protocol::{
     wl_buffer, wl_compositor, wl_output, wl_region, wl_registry, wl_seat, wl_shm, wl_shm_pool,
     wl_surface,
 };
-use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
-use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
-
-use crate::ipc::Head;
 
 /// Offered with every selection the agent sets.
 pub const MARKER: &str = "application/x-ameleo-display-agent";
@@ -45,8 +40,6 @@ const BORDER: u32 = 3;
 
 /// What the Wayland thread reports.
 pub enum Event {
-    /// The monitors changed.
-    Layout(Vec<Head>),
     /// A guest app copied: the MIME types it offers; `None`: the clipboard
     /// was emptied.
     Selection(Option<Vec<String>>),
@@ -125,7 +118,6 @@ pub fn spawn(events: tmpsc::UnboundedSender<Event>) -> anyhow::Result<Handle> {
         Some(Device::Wlr(_)) => tracing::info!("clipboard: wlr-data-control-unstable-v1"),
         None => tracing::info!("the compositor has no data control protocol"),
     }
-    state.layout_changed();
 
     let (tx, rx) = mpsc::channel();
     let (wake_rx, wake_tx) = rustix::pipe::pipe_with(
@@ -189,47 +181,24 @@ fn run(
     }
 }
 
-#[derive(Default)]
+/// A monitor, for the border.
 struct Output {
-    wl: Option<wl_output::WlOutput>,
-    xdg: Option<zxdg_output_v1::ZxdgOutputV1>,
+    wl: wl_output::WlOutput,
     global: u32,
-    /// Order of appearance, the head when the name says nothing.
-    order: u32,
-    name: Option<String>,
-    position: (i32, i32),
-    mode: (u32, u32),
-    scale: i32,
-    rotated: bool,
-    logical: Option<(i32, i32, u32, u32)>,
 }
 
-impl Output {
-    /// virtio-gpu connectors are `Virtual-1`, `Virtual-2`...: scanout 0, 1...
-    fn head(&self) -> u32 {
-        self.name
-            .as_deref()
-            .and_then(|n| n.strip_prefix("Virtual-"))
-            .and_then(|n| n.parse::<u32>().ok())
-            .map(|n| n.saturating_sub(1))
-            .unwrap_or(self.order)
-    }
-
-    fn to_head(&self) -> Option<Head> {
-        let (mw, mh) = if self.rotated {
-            (self.mode.1, self.mode.0)
-        } else {
-            self.mode
-        };
-        if mw == 0 || mh == 0 {
-            return None;
+impl Dispatch<wl_output::WlOutput, u32> for State {
+    fn event(
+        state: &mut Self,
+        _: &wl_output::WlOutput,
+        event: wl_output::Event,
+        _: &u32,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Done = event {
+            state.outputs_changed(qh);
         }
-        let (x, y, w, h) = self.logical.unwrap_or_else(|| {
-            let s = self.scale.max(1) as u32;
-            (self.position.0, self.position.1, mw / s, mh / s)
-        });
-        // The host's pixels are the mode's, unrotated.
-        Some((self.head(), x, y, w, h, self.mode.0, self.mode.1))
     }
 }
 
@@ -414,12 +383,9 @@ impl Offer {
 struct State {
     events: Option<tmpsc::UnboundedSender<Event>>,
     seat: Option<wl_seat::WlSeat>,
-    xdg_manager: Option<zxdg_output_manager_v1::ZxdgOutputManagerV1>,
     manager: Option<Manager>,
     device: Option<Device>,
     outputs: Vec<Output>,
-    next_order: u32,
-    layout: Vec<Head>,
     /// Offers announced, not yet the selection.
     offers: HashMap<ObjectId, (Offer, Vec<String>)>,
     /// The current selection, when another client owns it.
@@ -508,40 +474,11 @@ impl State {
                 Manager::Wlr(m) => Device::Wlr(m.get_data_device(seat, qh, ())),
             });
         }
-        for i in 0..self.outputs.len() {
-            self.bind_xdg(i, qh);
-        }
-    }
-
-    fn bind_xdg(&mut self, i: usize, qh: &QueueHandle<Self>) {
-        let (Some(manager), Some(wl)) = (&self.xdg_manager, &self.outputs[i].wl) else {
-            return;
-        };
-        if self.outputs[i].xdg.is_none() {
-            let global = self.outputs[i].global;
-            self.outputs[i].xdg = Some(manager.get_xdg_output(wl, qh, global));
-        }
-    }
-
-    fn output(&mut self, global: u32) -> Option<&mut Output> {
-        self.outputs.iter_mut().find(|o| o.global == global)
-    }
-
-    /// Tells the new layout, if it changed; true then.
-    fn layout_changed(&mut self) -> bool {
-        let mut heads: Vec<Head> = self.outputs.iter().filter_map(Output::to_head).collect();
-        heads.sort();
-        if heads == self.layout {
-            return false;
-        }
-        self.layout = heads.clone();
-        self.send(Event::Layout(heads));
-        true
     }
 
     /// The outputs changed: the border goes around the new ones too.
     fn outputs_changed(&mut self, qh: &QueueHandle<Self>) {
-        if self.layout_changed() && self.border.is_some() {
+        if self.border.is_some() {
             self.draw_border(qh);
         }
     }
@@ -557,7 +494,7 @@ impl State {
             return;
         };
         use zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity};
-        for output in self.outputs.iter().filter_map(|o| o.wl.as_ref()) {
+        for output in self.outputs.iter().map(|o| &o.wl) {
             for side in [Side::Top, Side::Bottom, Side::Left, Side::Right] {
                 let surface = compositor.create_surface(qh, ());
                 // Clicks go through to what is under it.
@@ -720,17 +657,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                 }
                 "wl_output" => {
                     let wl = registry.bind(name, version.min(4), qh, name);
-                    let order = state.next_order;
-                    state.next_order += 1;
-                    state.outputs.push(Output {
-                        wl: Some(wl),
-                        global: name,
-                        order,
-                        scale: 1,
-                        ..Output::default()
-                    });
-                    let i = state.outputs.len() - 1;
-                    state.bind_xdg(i, qh);
+                    state.outputs.push(Output { wl, global: name });
                 }
                 "wl_compositor" => {
                     state.compositor = Some(registry.bind(name, version.min(4), qh, ()));
@@ -740,9 +667,6 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                 }
                 "zwlr_layer_shell_v1" => {
                     state.layer_shell = Some(registry.bind(name, version.min(3), qh, ()));
-                }
-                "zxdg_output_manager_v1" => {
-                    state.xdg_manager = Some(registry.bind(name, version.min(3), qh, ()));
                 }
                 "ext_data_control_manager_v1" => {
                     state.manager = Some(Manager::Ext(registry.bind(name, 1, qh, ())));
@@ -756,13 +680,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
             },
             wl_registry::Event::GlobalRemove { name } => {
                 if let Some(i) = state.outputs.iter().position(|o| o.global == name) {
-                    let o = state.outputs.remove(i);
-                    if let Some(x) = o.xdg {
-                        x.destroy();
-                    }
-                    if let Some(wl) = o.wl {
-                        wl.release();
-                    }
+                    state.outputs.remove(i).wl.release();
                     state.outputs_changed(qh);
                 }
             }
@@ -780,104 +698,6 @@ impl Dispatch<wl_seat::WlSeat, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-    }
-}
-
-impl Dispatch<wl_output::WlOutput, u32> for State {
-    fn event(
-        state: &mut Self,
-        _: &wl_output::WlOutput,
-        event: wl_output::Event,
-        global: &u32,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-    ) {
-        let Some(o) = state.output(*global) else {
-            return;
-        };
-        match event {
-            wl_output::Event::Geometry {
-                x, y, transform, ..
-            } => {
-                o.position = (x, y);
-                o.rotated = matches!(
-                    transform,
-                    WEnum::Value(
-                        wl_output::Transform::_90
-                            | wl_output::Transform::_270
-                            | wl_output::Transform::Flipped90
-                            | wl_output::Transform::Flipped270
-                    )
-                );
-            }
-            wl_output::Event::Mode {
-                flags,
-                width,
-                height,
-                ..
-            } => {
-                if let WEnum::Value(f) = flags
-                    && f.contains(wl_output::Mode::Current)
-                {
-                    o.mode = (width.max(0) as u32, height.max(0) as u32);
-                }
-            }
-            wl_output::Event::Scale { factor } => o.scale = factor,
-            wl_output::Event::Name { name } => o.name = Some(name),
-            wl_output::Event::Done => state.outputs_changed(qh),
-            _ => {}
-        }
-    }
-}
-
-impl Dispatch<zxdg_output_manager_v1::ZxdgOutputManagerV1, ()> for State {
-    fn event(
-        _: &mut Self,
-        _: &zxdg_output_manager_v1::ZxdgOutputManagerV1,
-        _: zxdg_output_manager_v1::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-    }
-}
-
-impl Dispatch<zxdg_output_v1::ZxdgOutputV1, u32> for State {
-    fn event(
-        state: &mut Self,
-        _: &zxdg_output_v1::ZxdgOutputV1,
-        event: zxdg_output_v1::Event,
-        global: &u32,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-    ) {
-        let Some(o) = state.output(*global) else {
-            return;
-        };
-        let mut l = o.logical.unwrap_or_default();
-        match event {
-            zxdg_output_v1::Event::LogicalPosition { x, y } => {
-                l.0 = x;
-                l.1 = y;
-            }
-            zxdg_output_v1::Event::LogicalSize { width, height } => {
-                l.2 = width.max(0) as u32;
-                l.3 = height.max(0) as u32;
-            }
-            zxdg_output_v1::Event::Name { name } => {
-                if o.name.is_none() {
-                    o.name = Some(name);
-                }
-                return;
-            }
-            // Version 3 sends wl_output.done instead.
-            zxdg_output_v1::Event::Done => {
-                state.outputs_changed(qh);
-                return;
-            }
-            _ => return,
-        }
-        o.logical = Some(l);
     }
 }
 
@@ -948,40 +768,5 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, (u32, u32)> for State {
             }
             _ => {}
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn heads_from_connector_names() {
-        let o = |name: &str, order| Output {
-            name: Some(name.into()),
-            order,
-            mode: (1920, 1080),
-            scale: 1,
-            ..Output::default()
-        };
-        assert_eq!(o("Virtual-1", 5).head(), 0);
-        assert_eq!(o("Virtual-3", 0).head(), 2);
-        assert_eq!(o("HDMI-A-1", 4).head(), 4);
-    }
-
-    #[test]
-    fn logical_size_without_xdg_output() {
-        let o = Output {
-            name: Some("Virtual-2".into()),
-            position: (1920, 0),
-            mode: (2560, 1440),
-            scale: 2,
-            ..Output::default()
-        };
-        assert_eq!(o.to_head(), Some((1, 1920, 0, 1280, 720, 2560, 1440)));
-        let mut r = o;
-        r.rotated = true;
-        r.logical = Some((0, 0, 720, 1280));
-        assert_eq!(r.to_head(), Some((1, 0, 0, 720, 1280, 2560, 1440)));
     }
 }
