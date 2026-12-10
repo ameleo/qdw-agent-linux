@@ -6,7 +6,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use proto::{Error, HostClipboardProxy, HostFileClipboardProxy, Result};
 use tokio::net::UnixListener;
@@ -14,14 +14,12 @@ use zbus::Connection;
 use zbus::proxy::CacheProperties;
 
 use super::{CALL_TIMEOUT, Effects, Shared};
-use crate::ipc::{DAEMON_PATH, Head, SessionConsentProxy, SessionProxy};
+use crate::ipc::{DAEMON_PATH, SessionConsentProxy, SessionProxy};
 
 pub struct Agent {
     pub id: u64,
     pub uid: u32,
     conn: OnceLock<Connection>,
-    /// The monitors of its session.
-    pub layout: Mutex<Vec<Head>>,
 }
 
 impl Agent {
@@ -107,7 +105,6 @@ pub(super) async fn serve(
         id,
         uid,
         conn: OnceLock::new(),
-        layout: Mutex::new(Vec::new()),
     });
     let conn = zbus::connection::Builder::unix_stream(stream.into_std()?)
         .server(zbus::Guid::generate())
@@ -178,14 +175,6 @@ pub(super) async fn host_call<T>(
 
 #[zbus::interface(name = "fr.ameleo.DisplayAgent.Daemon1")]
 impl DaemonIface {
-    fn set_layout(&self, heads: Vec<Head>) {
-        tracing::info!(agent = self.agent.id, ?heads, "session layout");
-        *self.agent.layout.lock().unwrap() = heads.clone();
-        if self.is_current() {
-            self.shared.mouse.send(super::mouse::Cmd::Layout(heads));
-        }
-    }
-
     async fn clipboard_grabbed(&self, serial: u32, mimes: Vec<String>) {
         if self.is_current() {
             self.shared.emit_clipboard(Some((serial, mimes))).await;

@@ -3,6 +3,13 @@
 This file lists the changes in each release. The builds are available on the
 [releases page](https://github.com/ameleo/qdw-agent-linux/releases).
 
+## Unreleased
+
+- **Mouse removed:** the agent no longer serves `Mouse1` nor creates a uinput pointer: the
+  pointer goes through QEMU's own input devices. The session agent no longer sends the monitor
+  layout to the daemon, and the agent no longer loads the `uinput` module. The evdev and drm
+  dependencies go with it.
+
 ## 0.3.0 — 2026-12-09
 
 The client cameras and drives leave the agent: cameras now come through QEMU USB, and drives are

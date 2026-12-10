@@ -6,10 +6,10 @@ and one versioned D-Bus interface per feature, as defined by
 [qdw-agent-protocol](https://github.com/ameleo/qdw-agent-protocol). The Windows
 agent is [qdw-agent-win](https://github.com/ameleo/qdw-agent-win).
 
-It provides the absolute mouse, the clipboard (text, images and files), the file transfer to
-Downloads, the client printers, the display effects, and the signed-in user's consent before
-someone views or controls the session. Client cameras reach the guest as QEMU USB devices, not
-through the agent.
+It provides the clipboard (text, images and files), the file transfer to Downloads, the client
+printers, the display effects, and the signed-in user's consent before someone views or controls
+the session. The pointer goes through QEMU's own input devices and client cameras reach the
+guest as QEMU USB devices, not through the agent.
 
 ## QEMU setup
 
@@ -32,8 +32,8 @@ spice-vdagent have:
 
 | Role | Role in the guest |
 |---|---|
-| `ameleo-display-agent daemon` | The system service, run as root: the port, the host's D-Bus session, the pointer and the session lock |
-| `ameleo-display-agent session` | The session agent, run as the user in each graphical session: the clipboard, the monitor layout, files sent by the host, the desktop effects and the user's consent |
+| `ameleo-display-agent daemon` | The system service, run as root: the port, the host's D-Bus session and the session lock |
+| `ameleo-display-agent session` | The session agent, run as the user in each graphical session: the clipboard, files sent by the host, the desktop effects and the user's consent |
 
 The modules of `src`, by feature:
 
@@ -41,8 +41,8 @@ The modules of `src`, by feature:
 |---|---|
 | `main`, `ipc` | The entry point, and the private D-Bus interfaces between the daemon and the session agents |
 | `channel/` | The virtio-serial port and the D-Bus sessions on it |
-| `daemon/` | The host's interfaces, the uinput pointer, logind and the session agents |
-| `session/` | The clipboard (Wayland or GNOME Shell), the file clipboard, the monitors, file transfer, desktop effects and the user's consent (notifications, border) |
+| `daemon/` | The host's interfaces, logind and the session agents |
+| `session/` | The clipboard (Wayland or GNOME Shell), the file clipboard, file transfer, desktop effects and the user's consent (notifications, border) |
 | `cups_backend` | The `ameleo` CUPS backend, which hands the client printers' jobs to the daemon |
 
 `gnome-shell-extension/` holds the GNOME Shell extension that gives the clipboard to the agent
@@ -99,7 +99,7 @@ gnome-extensions enable ameleo-display-agent@ameleo.fr
 To enable it for all users, add it to the `enabled-extensions` key in a dconf default.
 
 If spice-vdagent is installed, stop and disable it (`spice-vdagentd.service` and the
-`spice-vdagent` autostart entry): both agents would drive the pointer and the clipboard.
+`spice-vdagent` autostart entry): both agents would drive the clipboard.
 
 ### Debugging
 
@@ -120,7 +120,7 @@ sudo AMELEO_DISPLAY_AGENT_LOG=debug ameleo-display-agent daemon
 
 | Variable | Default | Effect |
 |---|---|---|
-| `AMELEO_DISPLAY_AGENT_LOG` | `info` | The `tracing` filter, such as `debug` or `debug,ameleo_display_agent::daemon::host=trace` (to see pointer events) |
+| `AMELEO_DISPLAY_AGENT_LOG` | `info` | The `tracing` filter, such as `debug` or `debug,ameleo_display_agent::daemon=trace` |
 | `AMELEO_DISPLAY_AGENT_SOCKET` | `/run/ameleo-display-agent/session.sock` | The socket between the daemon and the session agents, for development |
 
 To set them for the services, use `systemctl edit` and add `Environment=` lines under
@@ -156,18 +156,6 @@ reads return the end of the file and `poll` returns `POLLHUP`. The daemon takes 
 the file after data as a disconnection, and starts its D-Bus framing again, so that a message
 cut in the middle cannot swallow the next handshake. As the Windows agent does, it also follows
 the D-Bus framing to see a new handshake, whatever the port reports.
-
-### Pointer
-
-* **Device.** The daemon creates a uinput absolute mouse, as QEMU's USB tablet is: absolute
-  axes, five buttons and both wheels, with high resolution scrolling. The compositor maps it to
-  the bounding box of all monitors, in logical coordinates.
-* **Monitors.** The session agent reads the layout from `wl_output` and `xdg_output`. The
-  connector `Virtual-N` is the virtio-gpu scanout `N-1`, the `head` of the protocol. The host
-  gives pixels of the head's mode, and the daemon scales them to the logical size, so HiDPI and
-  fractional scaling work.
-* **Login screen.** Without a session agent, the daemon reads the heads from DRM and places them
-  side by side at scale 1, as the compositors do by default.
 
 ### Clipboard
 
@@ -284,7 +272,7 @@ the session agent of that user only shows the request and tells the answer.
 
 | spice-vdagent | This agent |
 |---|---|
-| Absolute mouse through uinput, multiple monitors | Same, with the layout of the Wayland compositors, HiDPI and fractional scaling, plus the horizontal wheel and high resolution scrolling |
+| Absolute mouse through uinput, multiple monitors | **Left out**: the pointer goes through QEMU's own input devices |
 | Clipboard text and images, on X11 and partly on Wayland | Text, PNG and BMP on Wayland: GNOME, Plasma and wlroots |
 | Clipboard file lists through spice-webdavd | Replaced by the MS-RDPECLIP file clipboard, both ways, without webdavd: host files are read on demand through FUSE |
 | Folder sharing through spice-webdavd | **Left out on purpose**: giving the guest the client's file systems is too great a risk |

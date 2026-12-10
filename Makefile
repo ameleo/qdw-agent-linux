@@ -29,7 +29,6 @@ install:
 	install -Dm644 packaging/ameleo-display-agent.service $(DESTDIR)$(LIBDIR)/systemd/system/ameleo-display-agent.service
 	install -Dm644 packaging/ameleo-display-agent-session.service $(DESTDIR)$(LIBDIR)/systemd/user/ameleo-display-agent-session.service
 	install -Dm644 packaging/60-ameleo-display-agent.rules $(DESTDIR)$(LIBDIR)/udev/rules.d/60-ameleo-display-agent.rules
-	install -Dm644 packaging/modules-load.conf $(DESTDIR)$(LIBDIR)/modules-load.d/ameleo-display-agent.conf
 	install -Dm644 gnome-shell-extension/metadata.json $(DESTDIR)$(DATADIR)/gnome-shell/extensions/$(EXTENSION)/metadata.json
 	install -Dm644 gnome-shell-extension/extension.js $(DESTDIR)$(DATADIR)/gnome-shell/extensions/$(EXTENSION)/extension.js
 	install -Dm755 packaging/cups-backend $(DESTDIR)$(CUPS_SERVERBIN)/backend/ameleo
@@ -58,6 +57,7 @@ uninstall:
 	rm -f $(DESTDIR)$(LIBDIR)/systemd/system/ameleo-display-agent.service
 	rm -f $(DESTDIR)$(LIBDIR)/systemd/user/ameleo-display-agent-session.service
 	rm -f $(DESTDIR)$(LIBDIR)/udev/rules.d/60-ameleo-display-agent.rules
+	# Installed up to 0.3.0, for the uinput pointer.
 	rm -f $(DESTDIR)$(LIBDIR)/modules-load.d/ameleo-display-agent.conf
 	rm -rf $(DESTDIR)$(DATADIR)/gnome-shell/extensions/$(EXTENSION)
 	rm -f $(DESTDIR)$(CUPS_SERVERBIN)/backend/ameleo

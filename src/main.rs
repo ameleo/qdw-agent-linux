@@ -4,7 +4,7 @@
 //! the virtio-serial port `fr.ameleo.agent.0`.
 //!
 //! ```text
-//! ameleo-display-agent daemon    system daemon (root): the port, the pointer
+//! ameleo-display-agent daemon    system daemon (root): the port, the session lock
 //! ameleo-display-agent session   session agent (the user): clipboard, files, effects
 //! ameleo-display-agent cups-backend ...   the CUPS backend of the client printers
 //! ```

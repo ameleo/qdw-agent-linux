@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! D-Bus interfaces the daemon serves to the host (see the `proto` crate for
-//! the contract). The pointer is handled here; the clipboard, the files and
-//! the effects go to the session agent of the active user.
+//! the contract). The clipboard, the files and the effects go to the
+//! session agent of the active user.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -11,7 +11,6 @@ use proto::{Error, Result, iface};
 use zbus::object_server::SignalEmitter;
 
 use super::agents::Agent;
-use super::mouse::Cmd;
 use super::{CALL_TIMEOUT, ClipCmd, Effects, Shared};
 use crate::ipc::to_proto;
 
@@ -48,7 +47,6 @@ impl AgentIface {
     #[zbus(property)]
     fn channels(&self) -> Vec<String> {
         [
-            iface::MOUSE,
             iface::CLIPBOARD,
             iface::FILE_CLIPBOARD,
             iface::DISPLAY,
@@ -69,35 +67,6 @@ impl AgentIface {
     async fn reset(&self) {
         tracing::info!("remote client reset");
         self.0.reset_client().await;
-    }
-}
-
-pub struct MouseIface(pub Arc<Shared>);
-
-/// `spawn = false`: calls are handled one by one in arrival order, so a
-/// release never overtakes its press. The methods only queue an event.
-#[zbus::interface(name = "fr.ameleo.Agent.Mouse1", spawn = false)]
-impl MouseIface {
-    fn set_abs_position(&self, head: u32, x: u32, y: u32) {
-        tracing::trace!(head, x, y, "mouse move received");
-        self.0.mouse.send(Cmd::Move { head, x, y });
-    }
-
-    fn press(&self, button: u32) {
-        tracing::trace!(button, "mouse press received");
-        self.0.mouse.send(Cmd::Button { button, down: true });
-    }
-
-    fn release(&self, button: u32) {
-        tracing::trace!(button, "mouse release received");
-        self.0.mouse.send(Cmd::Button {
-            button,
-            down: false,
-        });
-    }
-
-    fn scroll(&self, dx: i32, dy: i32) {
-        self.0.mouse.send(Cmd::Scroll { dx, dy });
     }
 }
 

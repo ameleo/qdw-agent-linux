@@ -12,7 +12,7 @@
 //!   consent);
 //! * the daemon serves [`DAEMON_PATH`] (`fr.ameleo.DisplayAgent.Daemon1`):
 //!   what the desktop tells the host (clipboard changes, pastes of host
-//!   data, the monitor layout for the pointer, the user's consent answers).
+//!   data, the user's consent answers).
 //!
 //! Only the agent of the active session of seat0 gets host requests.
 
@@ -38,12 +38,6 @@ pub fn print_socket() -> std::path::PathBuf {
 pub const PRINT_PATH: &str = "/fr/ameleo/DisplayAgent/Print";
 pub const SESSION_PATH: &str = "/fr/ameleo/DisplayAgent/Session";
 pub const DAEMON_PATH: &str = "/fr/ameleo/DisplayAgent/Daemon";
-
-/// One monitor as the compositor lays it out: `(head, x, y, width, height,
-/// mode_width, mode_height)`. `head` is the virtio-gpu scanout index, the
-/// rectangle is in the compositor's logical coordinates, the mode in
-/// pixels (the host's coordinates).
-pub type Head = (u32, i32, i32, u32, u32, u32, u32);
 
 #[zbus::proxy(
     interface = "fr.ameleo.DisplayAgent.Session1",
@@ -119,8 +113,6 @@ pub trait Print {
     default_path = "/fr/ameleo/DisplayAgent/Daemon"
 )]
 pub trait Daemon {
-    /// The monitors of the session, see [`Head`].
-    fn set_layout(&self, heads: Vec<Head>) -> zbus::Result<()>;
     /// The guest clipboard changed.
     fn clipboard_grabbed(&self, serial: u32, mimes: Vec<String>) -> zbus::Result<()>;
     /// The guest clipboard holds nothing exportable anymore.

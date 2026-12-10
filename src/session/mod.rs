@@ -2,7 +2,7 @@
 
 //! The session agent: runs as the user of a graphical session, connects to
 //! the daemon ([`crate::ipc::SOCKET`]) and does what needs the user's
-//! desktop: the clipboard, the monitor layout, files sent by the host,
+//! desktop: the clipboard, files sent by the host,
 //! desktop effects, the user's consent.
 
 mod clipboard;
@@ -552,12 +552,6 @@ pub async fn run() -> Result<()> {
     loop {
         tokio::select! {
             Some(ev) = events.recv() => match ev {
-                Event::Layout(heads) => {
-                    tracing::info!(?heads, "monitor layout");
-                    if let Err(e) = state.daemon().set_layout(heads).await {
-                        tracing::warn!("cannot send the layout: {e}");
-                    }
-                }
                 Event::Selection(mimes) => {
                     tracing::debug!(?mimes, "guest selection");
                     *state.guest.lock().unwrap() = mimes;
