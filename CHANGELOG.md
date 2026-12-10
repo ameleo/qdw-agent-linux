@@ -12,8 +12,8 @@ follows the Windows agent 0.7.0, which made the same change.
   pointer goes through QEMU's own input devices. The session agent no longer sends the monitor
   layout to the daemon, and the agent no longer loads the `uinput` module. The evdev and drm
   dependencies go with it.
-- **Protocol 0.6.0:** [qdw-agent-protocol](https://github.com/ameleo/qdw-agent-protocol) 0.6.0,
-  without `Camera1` and `Drive1`, as the Windows agent 0.7.0 uses.
+- **Protocol 0.7.0:** [qdw-agent-protocol](https://github.com/ameleo/qdw-agent-protocol) 0.7.0,
+  without `Camera1`, `Drive1` and `Mouse1`.
 - **Fedora 44 and 45:** each release has its RPMs for both.
 
 ## 0.3.0 — 2026-12-09
