@@ -975,6 +975,8 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(shared.current().is_some(), "session agent connected");
+        // Its Wayland or GNOME Shell clipboard comes up after it connects.
+        tokio::time::sleep(Duration::from_millis(300)).await;
 
         // Host to guest: the host copies, a guest app pastes.
         let cb = proto::ClipboardProxy::builder(&host)
