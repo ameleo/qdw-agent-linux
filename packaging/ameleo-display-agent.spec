@@ -6,7 +6,7 @@
 %global debug_package %{nil}
 
 Name:           ameleo-display-agent
-Version:        0.3.0
+Version:        0.7.0
 Release:        1%{?dist}
 Summary:        Guest agent for QEMU -display dbus (ameleo display protocol)
 License:        GPL-3.0-only
@@ -75,6 +75,10 @@ udevadm control --reload >/dev/null 2>&1 || :
 %{_prefix}/lib/cups/backend/ameleo
 
 %changelog
+* Thu Dec 10 2026 Mickael Bourneuf - 0.7.0-1
+- Mouse removed: the host places the pointer with QEMU's tablet.
+- Protocol 0.6.0.
+
 * Wed Dec 09 2026 Mickael Bourneuf - 0.3.0-1
 - Client cameras and drives removed: cameras come through QEMU USB.
 - No more PipeWire or OpenH264 dependency.

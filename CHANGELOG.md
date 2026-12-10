@@ -3,12 +3,18 @@
 This file lists the changes in each release. The builds are available on the
 [releases page](https://github.com/ameleo/qdw-agent-linux/releases).
 
-## Unreleased
+## 0.7.0 — 2026-12-10
+
+The agent no longer moves the pointer: the host places it with QEMU's own tablet. The version
+follows the Windows agent 0.7.0, which made the same change.
 
 - **Mouse removed:** the agent no longer serves `Mouse1` nor creates a uinput pointer: the
   pointer goes through QEMU's own input devices. The session agent no longer sends the monitor
   layout to the daemon, and the agent no longer loads the `uinput` module. The evdev and drm
   dependencies go with it.
+- **Protocol 0.6.0:** [qdw-agent-protocol](https://github.com/ameleo/qdw-agent-protocol) 0.6.0,
+  without `Camera1` and `Drive1`, as the Windows agent 0.7.0 uses.
+- **Fedora 44 and 45:** each release has its RPMs for both.
 
 ## 0.3.0 — 2026-12-09
 
