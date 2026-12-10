@@ -77,7 +77,7 @@ udevadm control --reload >/dev/null 2>&1 || :
 %changelog
 * Thu Dec 10 2026 Mickael Bourneuf - 0.7.0-1
 - Mouse removed: the host places the pointer with QEMU's tablet.
-- Protocol 0.6.0.
+- Protocol 0.7.0.
 
 * Wed Dec 09 2026 Mickael Bourneuf - 0.3.0-1
 - Client cameras and drives removed: cameras come through QEMU USB.
