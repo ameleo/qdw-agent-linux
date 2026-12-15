@@ -16,7 +16,7 @@ DATADIR = $(PREFIX)/share
 EXTENSION = ameleo-display-agent@ameleo.fr
 VERSION = $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 RPMDIR = $(CURDIR)/target/rpm
-# Where CUPS looks for its backends.
+# Where CUPS looks for its backends (the agent had one up to 0.7).
 CUPS_SERVERBIN ?= $(shell cups-config --serverbin 2>/dev/null || echo $(PREFIX)/lib/cups)
 
 .PHONY: all install setup deploy restart-session uninstall rpm
@@ -31,12 +31,17 @@ install:
 	install -Dm644 packaging/60-ameleo-display-agent.rules $(DESTDIR)$(LIBDIR)/udev/rules.d/60-ameleo-display-agent.rules
 	install -Dm644 gnome-shell-extension/metadata.json $(DESTDIR)$(DATADIR)/gnome-shell/extensions/$(EXTENSION)/metadata.json
 	install -Dm644 gnome-shell-extension/extension.js $(DESTDIR)$(DATADIR)/gnome-shell/extensions/$(EXTENSION)/extension.js
-	install -Dm755 packaging/cups-backend $(DESTDIR)$(CUPS_SERVERBIN)/backend/ameleo
 
 # After install, as root: systemd and udev pick up the files, the daemon
 # starts if the agent port is there (or restarts on the new binary), and
-# every user's graphical session starts the session agent.
+# every user's graphical session starts the session agent. What the agent
+# made up to 0.7 goes: the client printers' CUPS queues and backend, and
+# the desktop effects kept for the host.
 setup:
+	-LC_ALL=C lpstat -v 2>/dev/null | sed -n 's/^device for \(.*\): ameleo:.*/\1/p' | \
+		while read -r q; do lpadmin -x "$$q"; done
+	rm -f $(CUPS_SERVERBIN)/backend/ameleo
+	rm -rf /var/lib/ameleo-display-agent
 	systemctl daemon-reload
 	udevadm control --reload
 	udevadm trigger --action=add --subsystem-match=virtio-ports
@@ -60,6 +65,7 @@ uninstall:
 	# Installed up to 0.3.0, for the uinput pointer.
 	rm -f $(DESTDIR)$(LIBDIR)/modules-load.d/ameleo-display-agent.conf
 	rm -rf $(DESTDIR)$(DATADIR)/gnome-shell/extensions/$(EXTENSION)
+	# Installed up to 0.7, for the client printers.
 	rm -f $(DESTDIR)$(CUPS_SERVERBIN)/backend/ameleo
 
 # The sources are the Git tree, uncommitted changes included. The spec's

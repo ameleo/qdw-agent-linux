@@ -8,12 +8,8 @@ mod agents;
 mod consent;
 mod host;
 mod logind;
-pub(crate) mod printcaps;
-mod printers;
-mod xps;
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,61 +22,12 @@ use zbus::connection::AuthMechanism;
 use crate::channel::port::{Port, PortEvent};
 use crate::channel::transport;
 use agents::Agent;
-use host::{
-    AgentIface, ClipboardIface, ConsentIface, DisplayIface, FileClipboardIface, FileTransferIface,
-    PrinterIface,
-};
+use host::{AgentIface, ClipboardIface, ConsentIface, FileClipboardIface};
 
 /// Longest wait for one call to the host or to a session agent.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(55);
 /// Longest wait for a session agent to drop the host session's state.
 const RESET_TIMEOUT: Duration = Duration::from_secs(5);
-
-const STATE_DIR: &str = "/var/lib/ameleo-display-agent";
-
-/// Desktop effects the host turned off, `true` meaning disabled.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Effects {
-    pub no_wallpaper: bool,
-    pub no_font_smoothing: bool,
-    pub no_animation: bool,
-}
-
-impl Effects {
-    fn path() -> std::path::PathBuf {
-        std::path::Path::new(STATE_DIR).join("effects")
-    }
-
-    /// Kept across reboots, applied again at every logon.
-    fn load() -> Self {
-        let text = std::fs::read_to_string(Self::path()).unwrap_or_default();
-        let on = |key: &str| text.lines().any(|l| l.trim() == key);
-        Self {
-            no_wallpaper: on("no-wallpaper"),
-            no_font_smoothing: on("no-font-smoothing"),
-            no_animation: on("no-animation"),
-        }
-    }
-
-    fn save(self) {
-        let mut text = String::new();
-        for (on, key) in [
-            (self.no_wallpaper, "no-wallpaper"),
-            (self.no_font_smoothing, "no-font-smoothing"),
-            (self.no_animation, "no-animation"),
-        ] {
-            if on {
-                text.push_str(key);
-                text.push('\n');
-            }
-        }
-        let res =
-            std::fs::create_dir_all(STATE_DIR).and_then(|()| std::fs::write(Self::path(), text));
-        if let Err(e) = res {
-            tracing::warn!("cannot save the desktop effects: {e}");
-        }
-    }
-}
 
 /// Clipboard requests to the active session agent, in the host's order.
 enum ClipCmd {
@@ -94,12 +41,6 @@ enum ClipCmd {
         old: Option<Arc<Agent>>,
         new: Option<Arc<Agent>>,
     },
-}
-
-/// A host file transfer, forwarded to one session agent.
-struct Transfer {
-    agent: Arc<Agent>,
-    id: u32,
 }
 
 pub struct Shared {
@@ -121,11 +62,6 @@ pub struct Shared {
     /// another one would say nothing new. Cleared when the host session or
     /// the active agent changes, so that a real change is always sent.
     guest_released: AtomicBool,
-    /// The client printers.
-    printers: Arc<printers::Printers>,
-    effects: Mutex<Effects>,
-    transfers: Mutex<HashMap<u32, Transfer>>,
-    next_transfer: AtomicU32,
     clip: mpsc::UnboundedSender<ClipCmd>,
     /// The user's consents to remote viewing or control.
     consents: consent::Consents,
@@ -147,10 +83,6 @@ impl Shared {
             host: Mutex::new(None),
             host_grab: Mutex::new(None),
             guest_released: AtomicBool::new(false),
-            printers: Arc::default(),
-            effects: Mutex::new(Effects::load()),
-            transfers: Mutex::new(HashMap::new()),
-            next_transfer: AtomicU32::new(0),
             clip,
             consents: consent::Consents::new(),
         });
@@ -163,22 +95,6 @@ impl Shared {
 
     pub fn current(&self) -> Option<Arc<Agent>> {
         self.current.lock().unwrap().clone()
-    }
-
-    /// The user in front of the screen.
-    pub fn active_uid(&self) -> Option<u32> {
-        self.active.lock().unwrap().uid
-    }
-
-    /// Makes `queue` the default printer of the active user.
-    pub fn set_default_printer(&self, queue: &str) {
-        let Some(agent) = self.current() else { return };
-        let queue = queue.to_string();
-        tokio::spawn(async move {
-            if let Err(e) = agent.session().await.set_default_printer(&queue).await {
-                tracing::warn!(agent = agent.id, "default printer not set: {e}");
-            }
-        });
     }
 
     /// Per host session state goes away with the D-Bus session or the
@@ -194,9 +110,6 @@ impl Shared {
 
     fn clear(&self) {
         *self.host_grab.lock().unwrap() = None;
-        self.transfers.lock().unwrap().clear();
-        // The agents remove theirs with the reset.
-        self.printers.orphan_all();
         self.max_clipboard.store(-1, Ordering::Relaxed);
     }
 
@@ -267,34 +180,6 @@ impl Shared {
         );
         self.guest_released.store(false, Ordering::Relaxed);
         let _ = self.clip.send(ClipCmd::Activated { old, new });
-    }
-
-    fn set_effects(&self, effects: Effects) {
-        *self.effects.lock().unwrap() = effects;
-        effects.save();
-        for agent in self.agents.lock().unwrap().iter() {
-            agent.send_effects(effects);
-        }
-    }
-
-    fn add_transfer(&self, agent: Arc<Agent>, id: u32) -> u32 {
-        let ours = self
-            .next_transfer
-            .fetch_add(1, Ordering::Relaxed)
-            .wrapping_add(1);
-        self.transfers
-            .lock()
-            .unwrap()
-            .insert(ours, Transfer { agent, id });
-        ours
-    }
-
-    fn transfer(&self, id: u32) -> Option<(Arc<Agent>, u32)> {
-        self.transfers
-            .lock()
-            .unwrap()
-            .get(&id)
-            .map(|t| (t.agent.clone(), t.id))
     }
 
     /// Tells the host that `SessionLocked` changed.
@@ -369,9 +254,6 @@ async fn clip_forwarder(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Cli
                 if let Some(old) = old {
                     let _ = old.session().await.clipboard_release().await;
                 }
-                shared
-                    .printers
-                    .user_changed(shared.clone(), new.as_ref().map(|a| a.uid));
                 let Some(new) = new else { continue };
                 let grab = shared.host_grab.lock().unwrap().clone();
                 let session = new.session().await;
@@ -403,8 +285,6 @@ pub async fn run() -> Result<()> {
     let (shared, clip_rx) = Shared::new(logind.clone());
     tokio::spawn(clip_forwarder(shared.clone(), clip_rx));
     agents::listen(shared.clone(), &crate::ipc::socket())?;
-    shared.printers.cleanup().await;
-    printers::listen(shared.clone(), &crate::ipc::print_socket())?;
 
     let (active_tx, mut active_rx) = mpsc::unbounded_channel();
     if let Some(logind) = logind {
@@ -518,9 +398,6 @@ async fn build(split: transport::Split, shared: Arc<Shared>) -> zbus::Result<Con
         .serve_at(AGENT_PATH, AgentIface(shared.clone()))
         .serve_at(AGENT_PATH, ClipboardIface(shared.clone()))
         .serve_at(AGENT_PATH, FileClipboardIface(shared.clone()))
-        .serve_at(AGENT_PATH, PrinterIface(shared.clone()))
-        .serve_at(AGENT_PATH, DisplayIface(shared.clone()))
-        .serve_at(AGENT_PATH, FileTransferIface(shared.clone()))
         .serve_at(AGENT_PATH, ConsentIface(shared))
         .build()
         .await
@@ -577,55 +454,6 @@ mod tests {
         }
     }
 
-    /// The host's printers: the jobs it got, `(printer, job, format, title,
-    /// ticket, document, ended)`.
-    type FakeJob = (u32, u32, String, String, String, Vec<u8>, bool);
-    #[derive(Clone, Default)]
-    struct FakePrinters(Arc<Mutex<Vec<FakeJob>>>, Arc<Mutex<Vec<u32>>>);
-
-    #[zbus::interface(name = "fr.ameleo.Host.Printer1")]
-    impl FakePrinters {
-        fn begin_job(
-            &self,
-            printer_id: u32,
-            job_id: u32,
-            format: &str,
-            title: &str,
-            _user: &str,
-            ticket: &str,
-        ) {
-            self.0.lock().unwrap().push((
-                printer_id,
-                job_id,
-                format.into(),
-                title.into(),
-                ticket.into(),
-                Vec::new(),
-                false,
-            ));
-        }
-        /// A job titled `slow` takes a second per chunk.
-        async fn write_job(&self, job_id: u32, data: Vec<u8>) {
-            let slow = {
-                let mut jobs = self.0.lock().unwrap();
-                let j = jobs.iter_mut().find(|j| j.1 == job_id).unwrap();
-                j.5.extend(data);
-                j.3 == "slow"
-            };
-            if slow {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-        }
-        fn end_job(&self, job_id: u32) {
-            let mut jobs = self.0.lock().unwrap();
-            jobs.iter_mut().find(|j| j.1 == job_id).unwrap().6 = true;
-        }
-        fn abort_job(&self, job_id: u32) {
-            self.1.lock().unwrap().push(job_id);
-        }
-        fn document_properties(&self, _p: u32, _r: u32, _t: &str) {}
-    }
-
     async fn host_client(shared: Arc<Shared>) -> Connection {
         let (g_out_tx, mut g_out_rx) = mpsc::channel(64);
         let (c_out_tx, mut c_out_rx) = mpsc::channel(64);
@@ -655,7 +483,6 @@ mod tests {
                 proto::HOST_PATH,
                 FakeHostFiles("hello from the host".into()),
             )
-            .serve_at(proto::HOST_PATH, FakePrinters::default())
             .build()
             .await
             .unwrap();
@@ -682,7 +509,7 @@ mod tests {
                 .channels()
                 .await
                 .unwrap()
-                .contains(&proto::iface::FILE_TRANSFER.to_string())
+                .contains(&proto::iface::CONSENT.to_string())
         );
         // No user session yet: locked.
         assert!(agent.session_locked().await.unwrap());
@@ -699,14 +526,6 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("SessionLocked"), "{err}");
-
-        let ft = proto::FileTransferProxy::builder(&host)
-            .cache_properties(cache)
-            .build()
-            .await
-            .unwrap();
-        let err = ft.write(42, vec![0; 10]).await.unwrap_err();
-        assert!(err.to_string().contains("NotFound"), "{err}");
 
         // The user logs in, its session agent connects.
         let uid = rustix::process::getuid().as_raw();
@@ -735,10 +554,6 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("NoData"), "{err}");
         assert!(err.to_string().contains("no clipboard access"), "{err}");
-
-        // Bad names are refused by the agent, as InvalidArgument.
-        let err = ft.start("../x", 1).await.unwrap_err();
-        assert!(err.to_string().contains("InvalidArgument"), "{err}");
     }
 
     #[tokio::test]
@@ -1089,178 +904,5 @@ mod tests {
         let _ = std::process::Command::new("wl-copy")
             .arg("--clear")
             .status();
-    }
-
-    /// A job through the real CUPS backend (as CUPS runs it) to the host,
-    /// without CUPS: needs `gs` and `cargo build`.
-    #[tokio::test(flavor = "multi_thread")]
-    #[ignore]
-    async fn client_printer_job() {
-        use std::io::Read;
-        let (shared, clip_rx) = Shared::new(None);
-        tokio::spawn(clip_forwarder(shared.clone(), clip_rx));
-        let host = host_client(shared.clone()).await;
-        let caps = printcaps::Caps::new(printcaps::tests::CAPS, printcaps::tests::TICKET).unwrap();
-        shared.printers.insert_for_test(7, "Test_Printer", caps);
-        let dir = std::env::temp_dir().join(format!("ada-print-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let sock = dir.join("print.sock");
-        printers::listen(shared.clone(), &sock).unwrap();
-
-        let pdf = dir.join("job.pdf");
-        let ok = std::process::Command::new("gs")
-            .args(["-q", "-dSAFER", "-dBATCH", "-dNOPAUSE", "-sDEVICE=pdfwrite"])
-            .arg(format!("-sOutputFile={}", pdf.display()))
-            .args([
-                "-c",
-                "/Helvetica findfont 30 scalefont setfont 72 700 moveto (ameleo) show showpage",
-            ])
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok);
-        let out = tokio::process::Command::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/target/debug/ameleo-display-agent"
-        ))
-        .arg("cups-backend")
-        .args([
-            "12",
-            "mike",
-            "Rapport",
-            "1",
-            "PageSize=A4 Duplex=DuplexNoTumble job-uuid=urn:x",
-        ])
-        .arg(&pdf)
-        .env("DEVICE_URI", "ameleo:/Test_Printer")
-        .env("TMPDIR", &dir)
-        .env("AMELEO_DISPLAY_AGENT_PRINT_SOCKET", &sock)
-        .output()
-        .await
-        .unwrap();
-        let err = String::from_utf8_lossy(&out.stderr);
-        eprintln!("{err}");
-        assert!(out.status.success(), "{err}");
-
-        // What the host got.
-        let printer = host
-            .object_server()
-            .interface::<_, FakePrinters>(proto::HOST_PATH)
-            .await
-            .unwrap();
-        let jobs = printer.get().await.0.lock().unwrap().clone();
-        assert_eq!(jobs.len(), 1);
-        let (id, _, format, title, ticket, doc, ended) = &jobs[0];
-        assert_eq!(
-            (*id, format.as_str(), title.as_str(), *ended),
-            (7, "application/oxps", "Rapport", true)
-        );
-        assert!(ticket.contains("psk:ISOA4") && ticket.contains("psk:TwoSidedLongEdge"));
-        // AMELEO_PRINT_DUMP: where to keep the document, to look at it.
-        if let Ok(path) = std::env::var("AMELEO_PRINT_DUMP") {
-            std::fs::write(path, doc).unwrap();
-        }
-        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(doc.as_slice())).unwrap();
-        let mut pt = String::new();
-        zip.by_name("Metadata/Job_PT.xml")
-            .unwrap()
-            .read_to_string(&mut pt)
-            .unwrap();
-        assert_eq!(&pt, ticket);
-        // The text as outlines (curves), not as rectangles.
-        let mut page = String::new();
-        zip.by_name("Documents/1/Pages/1.fpage")
-            .unwrap()
-            .read_to_string(&mut page)
-            .unwrap();
-        assert!(page.contains(" C "), "text not drawn as outlines");
-        // Its temporary files are gone (the PDF and the socket stay).
-        let left: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(left.len(), 2, "{left:?}");
-
-        // CUPS cancels a job: it kills the backend, the host drops the job.
-        let big = dir.join("big.pdf");
-        let ok = std::process::Command::new("gs")
-            .args(["-q", "-dSAFER", "-dBATCH", "-dNOPAUSE", "-sDEVICE=pdfwrite"])
-            .arg(format!("-sOutputFile={}", big.display()))
-            .args([
-                "-c",
-                "1 1 30 { pop 0 1 500 { 0 moveto 600 800 rlineto stroke } for showpage } for",
-            ])
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok);
-        let mut backend = tokio::process::Command::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/target/debug/ameleo-display-agent"
-        ))
-        .arg("cups-backend")
-        .args(["14", "mike", "slow", "1", ""])
-        .arg(&big)
-        .env("DEVICE_URI", "ameleo:/Test_Printer")
-        .env("TMPDIR", &dir)
-        .env("AMELEO_DISPLAY_AGENT_PRINT_SOCKET", &sock)
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-        let fake = printer.get().await;
-        let (jobs, aborted) = (fake.0.clone(), fake.1.clone());
-        drop(fake);
-        for _ in 0..300 {
-            if jobs.lock().unwrap().iter().any(|j| j.3 == "slow") {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        // As CUPS does.
-        let pid = rustix::process::Pid::from_raw(backend.id().unwrap() as i32).unwrap();
-        rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
-        let _ = backend.wait().await;
-        for _ in 0..100 {
-            if !aborted.lock().unwrap().is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        let slow = jobs
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|j| j.3 == "slow")
-            .cloned()
-            .unwrap();
-        assert_eq!(*aborted.lock().unwrap(), [slow.1], "the job is aborted");
-        assert!(!slow.6, "and not ended");
-        let _ = std::fs::remove_file(&big);
-        // The backend left nothing behind.
-        let left: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(left.len(), 2, "{left:?}");
-
-        // A queue that is not a client printer.
-        let out = tokio::process::Command::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/target/debug/ameleo-display-agent"
-        ))
-        .arg("cups-backend")
-        .args(["13", "mike", "x", "1", ""])
-        .arg(&pdf)
-        .env("DEVICE_URI", "ameleo:/Other")
-        .env("TMPDIR", &dir)
-        .env("AMELEO_DISPLAY_AGENT_PRINT_SOCKET", &sock)
-        .output()
-        .await
-        .unwrap();
-        assert!(!out.status.success());
-        assert!(
-            String::from_utf8_lossy(&out.stderr).contains("ERROR: no client printer for Other")
-        );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

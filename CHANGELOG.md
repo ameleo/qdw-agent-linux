@@ -3,6 +3,23 @@
 This file lists the changes in each release. The builds are available on the
 [releases page](https://github.com/ameleo/qdw-agent-linux/releases).
 
+## Unreleased
+
+- **Client printers removed:** the agent no longer serves `Printer1`, no longer makes CUPS queues
+  and no longer has a CUPS backend: the host now shows client printers to the guest as IPP over
+  USB printers over usb-redir, which CUPS drives itself. The package no longer requires CUPS or
+  Ghostscript. Installing this version deletes the queues and the backend of earlier versions.
+- **File transfer removed** (`FileTransfer1`): no host sends files to Downloads that way; files
+  go through the clipboard (`FileClipboard1`).
+- **Desktop effects removed** (`Display1`): no host turns off the wallpaper, font smoothing or
+  animations any more. When an earlier version turned one off, the session agent gives the
+  user's own setting back at its start; installing this version deletes the host's choice kept
+  in `/var/lib/ameleo-display-agent`.
+- **Protocol 0.8.0:** [qdw-agent-protocol](https://github.com/ameleo/qdw-agent-protocol) 0.8.0,
+  which removes `Printer1`, `FileTransfer1` and `Display1`. The agent now serves the clipboard,
+  the file clipboard and the user's consent, as the Windows agent 0.9.0 does.
+- The quick-xml and zip dependencies go with the printers.
+
 ## 0.7.0 — 2026-12-10
 
 The agent no longer moves the pointer: the host places it with QEMU's own tablet. The version

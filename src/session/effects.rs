@@ -1,20 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Desktop effects turned off for remote sessions: wallpaper, font
-//! smoothing, animations.
-//!
-//! The daemon keeps the host's choice across reboots and gives it to every
-//! session agent when it starts, so it applies again at each logon. Turning
-//! an effect off saves the user's own setting first
-//! (`$XDG_STATE_HOME/ameleo-display-agent/effects-saved`); turning it back on
-//! restores that setting instead of forcing a default.
+//! The desktop effects that agents up to 0.7 turned off for remote
+//! sessions (wallpaper, font smoothing, animations): they saved the user's
+//! own settings in `$XDG_STATE_HOME/ameleo-display-agent/effects-saved`
+//! before. Hosts no longer ask for that, so at its start the session agent
+//! gives those settings back and removes the file.
 //!
 //! * GNOME: `gsettings` (`org.gnome.desktop.background picture-options`,
 //!   `org.gnome.desktop.interface font-antialiasing` and
 //!   `enable-animations`).
 //! * Plasma: `kdeglobals` through `kwriteconfig6 --notify`
 //!   (`AnimationDurationFactor`, `XftAntialias`), and the wallpaper plugin
-//!   of each desktop through a Plasma script (`org.kde.color` when off).
+//!   of each desktop through a Plasma script.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -43,7 +40,6 @@ fn desktop() -> Desktop {
 
 const WALLPAPER: &str = "wallpaper";
 const FONT: &str = "font-smoothing";
-const ANIMATION: &str = "animation";
 
 fn saved_path() -> Option<PathBuf> {
     dirs::state_dir().map(|d| d.join("ameleo-display-agent").join("effects-saved"))
@@ -62,18 +58,6 @@ fn load_saved() -> BTreeMap<String, String> {
         .collect()
 }
 
-fn store_saved(saved: &BTreeMap<String, String>) {
-    let Some(path) = saved_path() else { return };
-    let text: String = saved.iter().map(|(k, v)| format!("{k}\t{v}\n")).collect();
-    let res = path
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(&path, text));
-    if let Err(e) = res {
-        tracing::warn!("cannot save {}: {e}", path.display());
-    }
-}
-
 async fn output(cmd: &str, args: &[&str]) -> Result<String, String> {
     let out = Command::new(cmd)
         .args(args)
@@ -89,120 +73,45 @@ async fn output(cmd: &str, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// Applies `(no_wallpaper, no_font_smoothing, no_animation)`.
-pub async fn apply(off: (bool, bool, bool)) {
-    let desktop = desktop();
-    if desktop == Desktop::Other {
-        tracing::info!("desktop effects: not supported on this desktop");
+/// Gives back every setting saved by an earlier agent, then forgets them.
+pub async fn restore_saved() {
+    let saved = load_saved();
+    if saved.is_empty() {
         return;
     }
-    let mut saved = load_saved();
-    for (key, off) in [(WALLPAPER, off.0), (FONT, off.1), (ANIMATION, off.2)] {
-        let res = if off {
-            if !saved.contains_key(key) {
-                match read(desktop, key).await {
-                    Ok(v) => {
-                        saved.insert(key.to_string(), v);
-                        store_saved(&saved);
-                    }
-                    Err(e) => {
-                        tracing::warn!("cannot read the {key} setting: {e}");
-                        continue;
-                    }
-                }
-            }
-            turn_off(desktop, key).await
-        } else if let Some(v) = saved.remove(key) {
-            store_saved(&saved);
-            restore(desktop, key, &v).await
-        } else {
-            Ok(())
-        };
-        match res {
-            Ok(()) => tracing::debug!(key, off, "desktop effect applied"),
-            Err(e) => tracing::warn!("cannot change the {key} setting: {e}"),
+    let desktop = desktop();
+    for (key, value) in &saved {
+        match restore(desktop, key, value).await {
+            Ok(()) => tracing::info!(key, "desktop effect given back to the user"),
+            Err(e) => tracing::warn!("cannot give back the {key} setting: {e}"),
         }
+    }
+    if let Some(path) = saved_path() {
+        let _ = std::fs::remove_file(path);
     }
 }
 
 /// GNOME schema and key of an effect.
-fn gsettings_key(key: &str) -> (&'static str, &'static str, &'static str) {
+fn gsettings_key(key: &str) -> (&'static str, &'static str) {
     match key {
-        WALLPAPER => ("org.gnome.desktop.background", "picture-options", "'none'"),
-        FONT => ("org.gnome.desktop.interface", "font-antialiasing", "'none'"),
-        _ => ("org.gnome.desktop.interface", "enable-animations", "false"),
+        WALLPAPER => ("org.gnome.desktop.background", "picture-options"),
+        FONT => ("org.gnome.desktop.interface", "font-antialiasing"),
+        _ => ("org.gnome.desktop.interface", "enable-animations"),
     }
 }
 
 /// `kdeglobals` group and key of an effect.
-fn kdeglobals_key(key: &str) -> (&'static str, &'static str, &'static str) {
+fn kdeglobals_key(key: &str) -> (&'static str, &'static str) {
     match key {
-        FONT => ("General", "XftAntialias", "false"),
-        _ => ("KDE", "AnimationDurationFactor", "0"),
-    }
-}
-
-async fn read(desktop: Desktop, key: &str) -> Result<String, String> {
-    match desktop {
-        Desktop::Gnome => {
-            let (schema, k, _) = gsettings_key(key);
-            output("gsettings", &["get", schema, k]).await
-        }
-        Desktop::Plasma if key == WALLPAPER => {
-            plasma_script(
-                "print(desktops().map(function(d){return d.id+'='+d.wallpaperPlugin}).join(';'))",
-            )
-            .await
-        }
-        Desktop::Plasma => {
-            let (group, k, _) = kdeglobals_key(key);
-            output(
-                "kreadconfig6",
-                &["--file", "kdeglobals", "--group", group, "--key", k],
-            )
-            .await
-        }
-        Desktop::Other => Ok(String::new()),
-    }
-}
-
-async fn turn_off(desktop: Desktop, key: &str) -> Result<(), String> {
-    match desktop {
-        Desktop::Gnome => {
-            let (schema, k, v) = gsettings_key(key);
-            output("gsettings", &["set", schema, k, v]).await.map(drop)
-        }
-        Desktop::Plasma if key == WALLPAPER => {
-            plasma_script("desktops().forEach(function(d){d.wallpaperPlugin='org.kde.color'})")
-                .await
-                .map(drop)
-        }
-        Desktop::Plasma => {
-            let (group, k, v) = kdeglobals_key(key);
-            output(
-                "kwriteconfig6",
-                &[
-                    "--notify",
-                    "--file",
-                    "kdeglobals",
-                    "--group",
-                    group,
-                    "--key",
-                    k,
-                    v,
-                ],
-            )
-            .await
-            .map(drop)
-        }
-        Desktop::Other => Ok(()),
+        FONT => ("General", "XftAntialias"),
+        _ => ("KDE", "AnimationDurationFactor"),
     }
 }
 
 async fn restore(desktop: Desktop, key: &str, value: &str) -> Result<(), String> {
     match desktop {
         Desktop::Gnome => {
-            let (schema, k, _) = gsettings_key(key);
+            let (schema, k) = gsettings_key(key);
             if value.is_empty() {
                 output("gsettings", &["reset", schema, k]).await.map(drop)
             } else {
@@ -215,7 +124,7 @@ async fn restore(desktop: Desktop, key: &str, value: &str) -> Result<(), String>
             .await
             .map(drop),
         Desktop::Plasma => {
-            let (group, k, _) = kdeglobals_key(key);
+            let (group, k) = kdeglobals_key(key);
             let mut args = vec![
                 "--notify",
                 "--file",

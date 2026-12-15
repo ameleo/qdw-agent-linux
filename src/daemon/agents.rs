@@ -13,7 +13,7 @@ use tokio::net::UnixListener;
 use zbus::Connection;
 use zbus::proxy::CacheProperties;
 
-use super::{CALL_TIMEOUT, Effects, Shared};
+use super::{CALL_TIMEOUT, Shared};
 use crate::ipc::{DAEMON_PATH, SessionConsentProxy, SessionProxy};
 
 pub struct Agent {
@@ -44,20 +44,6 @@ impl Agent {
             .cache_properties(CacheProperties::No)
             .build()
             .await
-    }
-
-    pub fn send_effects(self: &Arc<Self>, e: Effects) {
-        let agent = self.clone();
-        tokio::spawn(async move {
-            let res = agent
-                .session()
-                .await
-                .set_effects(e.no_wallpaper, e.no_font_smoothing, e.no_animation)
-                .await;
-            if let Err(err) = res {
-                tracing::warn!(agent = agent.id, "cannot send the desktop effects: {err}");
-            }
-        });
     }
 }
 
@@ -121,18 +107,12 @@ pub(super) async fn serve(
     let _ = agent.conn.set(conn.clone());
     tracing::info!(agent = id, uid, "session agent connected");
 
-    agent.send_effects(*shared.effects.lock().unwrap());
     shared.agents.lock().unwrap().push(agent.clone());
     shared.refresh_current();
 
     conn.closed().await;
     tracing::info!(agent = id, uid, "session agent gone");
     shared.agents.lock().unwrap().retain(|a| a.id != id);
-    shared
-        .transfers
-        .lock()
-        .unwrap()
-        .retain(|_, t| t.agent.id != id);
     shared.refresh_current();
     Ok(())
 }

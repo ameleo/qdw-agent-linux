@@ -2,14 +2,12 @@
 
 //! The session agent: runs as the user of a graphical session, connects to
 //! the daemon ([`crate::ipc::SOCKET`]) and does what needs the user's
-//! desktop: the clipboard, files sent by the host,
-//! desktop effects, the user's consent.
+//! desktop: the clipboard, files copied both ways, the user's consent.
 
 mod clipboard;
 mod consent;
 mod effects;
 pub(crate) mod filelist;
-mod filexfer;
 mod gnome;
 mod hostfiles;
 mod wayland;
@@ -56,7 +54,6 @@ struct State {
     /// The types of the guest selection, when a guest app owns it.
     guest: Mutex<Option<Vec<String>>>,
     serial: AtomicU32,
-    xfer: Mutex<filexfer::FileXfer>,
     /// Files copied in the guest, for the host.
     files: Mutex<filelist::GuestFiles>,
     open_file: filelist::OpenFile,
@@ -78,7 +75,6 @@ impl State {
             host: Mutex::new(None),
             guest: Mutex::new(guest),
             serial: AtomicU32::new(0),
-            xfer: Mutex::new(filexfer::FileXfer::default()),
             files: Mutex::new(filelist::GuestFiles::default()),
             open_file: Mutex::new(None),
             host_files: OnceLock::new(),
@@ -342,50 +338,8 @@ impl SessionIface {
         .map_err(|e| Error::Failed(e.to_string()))?
     }
 
-    fn set_effects(&self, no_wallpaper: bool, no_font_smoothing: bool, no_animation: bool) {
-        tokio::spawn(effects::apply((
-            no_wallpaper,
-            no_font_smoothing,
-            no_animation,
-        )));
-    }
-
-    fn file_start(&self, name: &str, size: u64) -> proto::Result<u32> {
-        self.0.xfer.lock().unwrap().start(name, size)
-    }
-
-    fn file_write(&self, id: u32, data: Vec<u8>) -> proto::Result<()> {
-        self.0.xfer.lock().unwrap().write(id, &data)
-    }
-
-    fn file_finish(&self, id: u32) -> proto::Result<String> {
-        let (path, name) = self.0.xfer.lock().unwrap().finish(id)?;
-        tracing::info!("file received: {}", path.display());
-        tokio::spawn(show_file(path));
-        Ok(name)
-    }
-
-    fn file_cancel(&self, id: u32) -> proto::Result<()> {
-        self.0.xfer.lock().unwrap().cancel(id)
-    }
-
-    /// `lpoptions -d`: the user's own default, in `~/.cups/lpoptions`.
-    async fn set_default_printer(&self, queue: &str) {
-        let res = tokio::process::Command::new("lpoptions")
-            .args(["-d", queue])
-            .stdout(std::process::Stdio::null())
-            .status()
-            .await;
-        match res {
-            Ok(s) if s.success() => tracing::info!(queue, "default printer"),
-            Ok(s) => tracing::warn!(queue, "lpoptions -d failed: {s}"),
-            Err(e) => tracing::warn!(queue, "lpoptions: {e}"),
-        }
-    }
-
     async fn reset(&self) {
         tracing::info!("host session reset");
-        self.0.xfer.lock().unwrap().reset();
         self.0.files.lock().unwrap().reset();
         *self.0.open_file.lock().unwrap() = None;
         *self.0.pasted.lock().await = None;
@@ -393,31 +347,6 @@ impl SessionIface {
             files.clear();
         }
         self.clipboard_release().await;
-    }
-}
-
-#[zbus::proxy(
-    interface = "org.freedesktop.FileManager1",
-    default_service = "org.freedesktop.FileManager1",
-    default_path = "/org/freedesktop/FileManager1"
-)]
-trait FileManager {
-    fn show_items(&self, uris: Vec<String>, startup_id: &str) -> zbus::Result<()>;
-}
-
-/// Shows the received file in the file manager, selected.
-async fn show_file(path: std::path::PathBuf) {
-    let uri = filelist::file_uri(&path);
-    let res = async {
-        let conn = zbus::Connection::session().await?;
-        FileManagerProxy::new(&conn)
-            .await?
-            .show_items(vec![uri], "")
-            .await
-    }
-    .await;
-    if let Err(e) = res {
-        tracing::warn!("cannot show {} in the file manager: {e}", path.display());
     }
 }
 
@@ -547,6 +476,7 @@ pub async fn run() -> Result<()> {
     tracing::info!("connected to the daemon");
     tokio::spawn(consent::run(consent_rx, daemon.clone(), border));
     mount_host_files(&state, daemon);
+    tokio::spawn(effects::restore_saved());
 
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     loop {

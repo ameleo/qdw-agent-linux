@@ -13,9 +13,9 @@ path = "src/main.rs"
 
 [dependencies]
 # The D-Bus contract, imported as `proto`.
-proto = { package = "qdw-agent-protocol", git = "https://github.com/ameleo/qdw-agent-protocol", tag = "v0.7.0" }
+proto = { package = "qdw-agent-protocol", git = "https://github.com/ameleo/qdw-agent-protocol", tag = "v0.8.0" }
 zbus = { version = "6", default-features = false, features = ["tokio", "p2p", "proxy", "service"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "net", "sync", "time", "signal", "fs", "process"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "process"] }
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -28,5 +28,7 @@ image = { version = "0.25", default-features = false, features = ["png", "bmp", 
 dirs = "7"
 fuser = { version = "0.19", default-features = false }
 futures-util = { version = "0.3", default-features = false }
-quick-xml = "0.41"
-zip = { version = "9.6.0", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+# The live tests read the files pasted through FUSE.
+tokio = { version = "1", features = ["fs"] }

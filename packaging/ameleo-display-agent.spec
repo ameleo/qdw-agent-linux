@@ -19,10 +19,6 @@ BuildRequires:  rust
 BuildRequires:  make
 BuildRequires:  systemd-rpm-macros
 
-# Client printers: CUPS queues, documents made with Ghostscript.
-Requires:       cups
-Requires:       cups-client
-Requires:       ghostscript
 # File clipboard: host files pasted in the guest.
 Requires:       fuse3
 %{?systemd_requires}
@@ -30,8 +26,8 @@ Requires:       fuse3
 %description
 The Linux guest agent of QEMU's -display dbus: it replaces spice-vdagent and implements the
 ameleo display protocol over the virtio-serial port fr.ameleo.agent.0. A system daemon owns the
-port; a session agent in each Wayland session (GNOME, Plasma, wlroots) handles
-the clipboard, files, client printers, the user's consent and the desktop effects.
+port; a session agent in each Wayland session (GNOME, Plasma, wlroots) handles the clipboard,
+files copied both ways and the user's consent.
 
 %prep
 %autosetup
@@ -40,10 +36,17 @@ the clipboard, files, client printers, the user's consent and the desktop effect
 make
 
 %install
-%make_install PREFIX=%{_prefix} CUPS_SERVERBIN=%{_prefix}/lib/cups
+%make_install PREFIX=%{_prefix}
 
 %post
 %systemd_post ameleo-display-agent.service
+# Up to 0.7 the agent made CUPS queues for the client printers, and kept the
+# desktop effects chosen by the host: they go.
+if command -v lpstat >/dev/null 2>&1; then
+    LC_ALL=C lpstat -v 2>/dev/null | sed -n 's/^device for \(.*\): ameleo:.*/\1/p' |
+        while read -r q; do lpadmin -x "$q" >/dev/null 2>&1 || :; done
+fi
+rm -rf /var/lib/ameleo-display-agent
 if [ $1 -eq 1 ]; then
     # Every graphical session starts the session agent.
     systemctl --global enable ameleo-display-agent-session.service >/dev/null 2>&1 || :
@@ -72,7 +75,6 @@ udevadm control --reload >/dev/null 2>&1 || :
 %{_userunitdir}/ameleo-display-agent-session.service
 %{_udevrulesdir}/60-ameleo-display-agent.rules
 %{_datadir}/gnome-shell/extensions/ameleo-display-agent@ameleo.fr/
-%{_prefix}/lib/cups/backend/ameleo
 
 %changelog
 * Thu Dec 10 2026 Mickael Bourneuf - 0.7.0-1

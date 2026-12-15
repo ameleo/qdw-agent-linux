@@ -6,10 +6,10 @@ and one versioned D-Bus interface per feature, as defined by
 [qdw-agent-protocol](https://github.com/ameleo/qdw-agent-protocol). The Windows
 agent is [qdw-agent-win](https://github.com/ameleo/qdw-agent-win).
 
-It provides the clipboard (text, images and files), the file transfer to Downloads, the client
-printers, the display effects, and the signed-in user's consent before someone views or controls
-the session. The pointer goes through QEMU's own input devices and client cameras reach the
-guest as QEMU USB devices, not through the agent.
+It provides the clipboard (text, images and files) and the signed-in user's consent before
+someone views or controls the session. The rest no longer goes through the agent: the pointer
+uses QEMU's own tablet, and client cameras and printers reach the guest as USB devices over
+usb-redir (USB video class, IPP over USB).
 
 ## QEMU setup
 
@@ -33,7 +33,7 @@ spice-vdagent have:
 | Role | Role in the guest |
 |---|---|
 | `ameleo-display-agent daemon` | The system service, run as root: the port, the host's D-Bus session and the session lock |
-| `ameleo-display-agent session` | The session agent, run as the user in each graphical session: the clipboard, files sent by the host, the desktop effects and the user's consent |
+| `ameleo-display-agent session` | The session agent, run as the user in each graphical session: the clipboard, the files copied both ways and the user's consent |
 
 The modules of `src`, by feature:
 
@@ -42,11 +42,11 @@ The modules of `src`, by feature:
 | `main`, `ipc` | The entry point, and the private D-Bus interfaces between the daemon and the session agents |
 | `channel/` | The virtio-serial port and the D-Bus sessions on it |
 | `daemon/` | The host's interfaces, logind and the session agents |
-| `session/` | The clipboard (Wayland or GNOME Shell), the file clipboard, file transfer, desktop effects and the user's consent (notifications, border) |
-| `cups_backend` | The `ameleo` CUPS backend, which hands the client printers' jobs to the daemon |
+| `session/` | The clipboard (Wayland or GNOME Shell), the file clipboard and the user's consent (notifications, border) |
 
 `gnome-shell-extension/` holds the GNOME Shell extension that gives the clipboard to the agent
-on GNOME and draws the consent border there, and `packaging/` the systemd units, the udev rule and the CUPS backend.
+on GNOME and draws the consent border there, and `packaging/` the systemd units and the udev
+rule.
 
 ## Building
 
@@ -57,7 +57,7 @@ make
 ```
 
 At run time, the file clipboard needs FUSE 3 (`/dev/fuse` and `fusermount3`, from the `fuse3`
-package), and the client printers need CUPS and Ghostscript.
+package).
 
 ## Installing in the guest
 
@@ -68,7 +68,7 @@ On Fedora 44 or 45, install the RPM of your release (`fc44` or `fc45`) from the
 sudo dnf install ./ameleo-display-agent-0.7.0-1.fc45.x86_64.rpm
 ```
 
-It brings CUPS, Ghostscript and FUSE with it. The package enables the session agent for the
+It brings FUSE with it. The package enables the session agent for the
 graphical sessions of every user and starts the daemon if the agent port is there.
 `make rpm` builds the RPM and the source RPM from the Git tree, in `target/rpm`.
 
@@ -82,7 +82,8 @@ sudo make deploy
 `deploy` installs the agent under `/usr` (set `PREFIX` to change it), reloads systemd and udev,
 and enables the session agent for the graphical sessions of every user. Run it again after each
 change: it installs the new binary and restarts the daemon if it is running. `sudo make
-uninstall` removes everything.
+uninstall` removes everything. Both remove what versions up to 0.7 made for the client
+printers (their CUPS queues and the `ameleo` backend) and the desktop effects.
 
 udev starts the daemon, `ameleo-display-agent.service`, when the agent port appears, at boot
 too, and systemd stops it when the port goes away; the service needs no `enable`. Each graphical
@@ -193,60 +194,12 @@ host that bridges an RDP client passes them on as they are.
 
 Without FUSE (`/dev/fuse` and `fusermount3`), host files cannot be pasted; the rest works.
 
-### Printers
+### Desktop effects of earlier versions
 
-Each client printer becomes a CUPS queue named after it (`HP_LaserJet_redirection_2`, with the
-client's name as its description), so every print dialog lists it.
-
-* **Options.** The queue's PPD is made from the client driver's PrintCapabilities: paper sizes,
-  two-sided printing, color, trays, media types and the driver's own features, with the
-  display names the driver gives and the defaults of its default PrintTicket. The standard
-  ones use CUPS's names (`PageSize`, `Duplex`, `ColorModel`, `InputSlot`...), so the dialogs
-  show them in their usual places. CUPS itself makes the copies, n-up and page ranges. The
-  margins are the driver's (`psk:PageImageableSize`), at least 4.2 mm: many Linux apps lay the
-  document out from the printer's margins, and a PDF printer has none.
-* **Jobs.** CUPS gives each job as PDF to the agent's `ameleo` backend, which it runs as `lp`.
-  The backend makes an XPS document of it with Ghostscript, in two passes since `xpswrite`
-  cannot write fonts: the text first becomes vector outlines (`pdfwrite` with `NoOutputFonts`),
-  then `xpswrite` makes the document. The backend hands it to the daemon over
-  `/run/ameleo-display-agent/print.sock`, which only root and `lp` may use. The daemon moves the
-  document to OpenXPS, the format Windows makes and the host expects, and writes the job's
-  PrintTicket into it (`Metadata/Job_PT.xml`): the client's default ticket, with the options
-  chosen in the dialog put in. The driver's other settings, its `PageDevmodeSnapshot` among
-  them, stay as they are. The document goes to the host in 256 KiB chunks (`BeginJob`,
-  `WriteJob`, `EndJob`).
-* **One user.** Only the user in front of the screen may print to the queues
-  (`lpadmin -u allow:`); they follow that user. The client's default printer becomes that
-  user's default (`lpoptions -d`).
-* **Sessions.** When the host session ends, no one may print for 60 seconds: a printer
-  of the same name in the next session takes its queue over, and the others are deleted.
-  `RemovePrinter` deletes the queue at once, and the daemon deletes queues that a previous
-  daemon left when it starts.
-* **Preferences.** The client driver's own dialog (`DocumentProperties`) cannot be opened:
-  Linux print dialogs have no place for it. Its options are in the dialogs' advanced settings.
-
-### File transfer
-
-* Files are saved in the user's Downloads folder (`XDG_DOWNLOAD_DIR`), as the user. When the
-  name is taken, the agent adds ` (n)` to it.
-* The agent checks the free space first, and refuses names with `/`, control characters, `.` or
-  `..`. It removes the file of a transfer that does not finish.
-* When the file is complete, the file manager shows it (`org.freedesktop.FileManager1`).
-* Transfers are refused while the session is locked.
-
-### Desktop effects
-
-The daemon keeps the host's choice in `/var/lib/ameleo-display-agent/effects`, and each session
-agent applies it when it starts, so it holds across reboots and is applied again at each logon.
-Before it turns an effect off, the agent saves the user's own setting in
-`~/.local/state/ameleo-display-agent/effects-saved`; turning the effect back on restores that
-setting.
-
-| Effect | GNOME (`gsettings`) | Plasma |
-|---|---|---|
-| Wallpaper | `org.gnome.desktop.background picture-options 'none'` | The `org.kde.color` wallpaper plugin, through a Plasma script |
-| Font smoothing | `org.gnome.desktop.interface font-antialiasing 'none'` | `XftAntialias=false` in `kdeglobals` |
-| Animations | `org.gnome.desktop.interface enable-animations false` | `AnimationDurationFactor=0` in `kdeglobals` |
+Agents up to 0.7 could turn off the wallpaper, font smoothing and animations for the host, and
+saved the user's own settings in `~/.local/state/ameleo-display-agent/effects-saved` first. No
+host asks for that any more: when that file is there, the session agent gives those settings
+back at its start and removes it.
 
 ### Consent
 
@@ -276,7 +229,7 @@ the session agent of that user only shows the request and tells the answer.
 | Clipboard text and images, on X11 and partly on Wayland | Text, PNG and BMP on Wayland: GNOME, Plasma and wlroots |
 | Clipboard file lists through spice-webdavd | Replaced by the MS-RDPECLIP file clipboard, both ways, without webdavd: host files are read on demand through FUSE |
 | Folder sharing through spice-webdavd | **Left out on purpose**: giving the guest the client's file systems is too great a risk |
-| File transfer to Downloads, `name (n).ext` | Same, with flow control through method replies; refused while the session is locked |
+| File transfer to Downloads | **Left out**: files go through the clipboard |
 | Reset when the client disconnects | `Agent1.Reset()`, which also locks the session, done implicitly on every new session |
 | Monitor configuration | **Left out on purpose**: the layout belongs to the display driver and the compositor |
 | Capability bitmask | Replaced by D-Bus interfaces and introspection |

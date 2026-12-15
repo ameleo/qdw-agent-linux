@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! D-Bus interfaces the daemon serves to the host (see the `proto` crate for
-//! the contract). The clipboard, the files and the effects go to the
-//! session agent of the active user.
+//! the contract). The clipboard and the files go to the session agent of
+//! the active user.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -11,7 +11,7 @@ use proto::{Error, Result, iface};
 use zbus::object_server::SignalEmitter;
 
 use super::agents::Agent;
-use super::{CALL_TIMEOUT, ClipCmd, Effects, Shared};
+use super::{CALL_TIMEOUT, ClipCmd, Shared};
 use crate::ipc::to_proto;
 
 /// Runs `call` on the active agent, with a timeout.
@@ -46,17 +46,10 @@ impl AgentIface {
 
     #[zbus(property)]
     fn channels(&self) -> Vec<String> {
-        [
-            iface::CLIPBOARD,
-            iface::FILE_CLIPBOARD,
-            iface::DISPLAY,
-            iface::PRINTER,
-            iface::FILE_TRANSFER,
-            iface::CONSENT,
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect()
+        [iface::CLIPBOARD, iface::FILE_CLIPBOARD, iface::CONSENT]
+            .into_iter()
+            .map(String::from)
+            .collect()
     }
 
     #[zbus(property)]
@@ -191,140 +184,6 @@ impl FileClipboardIface {
             ),
         }
         res
-    }
-}
-
-pub struct DisplayIface(pub Arc<Shared>);
-
-#[zbus::interface(name = "fr.ameleo.Agent.Display1")]
-impl DisplayIface {
-    fn set_effects(
-        &self,
-        disable_wallpaper: bool,
-        disable_font_smoothing: bool,
-        disable_animation: bool,
-    ) {
-        let effects = Effects {
-            no_wallpaper: disable_wallpaper,
-            no_font_smoothing: disable_font_smoothing,
-            no_animation: disable_animation,
-        };
-        tracing::info!(?effects, "SetEffects");
-        self.0.set_effects(effects);
-    }
-}
-
-pub struct FileTransferIface(pub Arc<Shared>);
-
-#[zbus::interface(name = "fr.ameleo.Agent.FileTransfer1")]
-impl FileTransferIface {
-    async fn start(&self, name: &str, size: u64) -> Result<u32> {
-        if self.0.locked.load(Ordering::Relaxed) {
-            return Err(Error::SessionLocked("the session is locked".into()));
-        }
-        let agent = self.0.current().ok_or_else(no_agent)?;
-        let name = name.to_string();
-        let id = on_agent(&agent, |p| async move { p.file_start(&name, size).await }).await?;
-        Ok(self.0.add_transfer(agent, id))
-    }
-
-    async fn write(&self, id: u32, data: Vec<u8>) -> Result<()> {
-        if data.len() > proto::FILE_CHUNK_MAX {
-            return Err(Error::InvalidArgument(format!(
-                "chunk larger than {}",
-                proto::FILE_CHUNK_MAX
-            )));
-        }
-        let (agent, theirs) = self.transfer(id)?;
-        let res = on_agent(&agent, |p| async move { p.file_write(theirs, data).await }).await;
-        if res.is_err() {
-            self.0.transfers.lock().unwrap().remove(&id);
-        }
-        res
-    }
-
-    async fn finish(&self, id: u32) -> Result<String> {
-        let (agent, theirs) = self.transfer(id)?;
-        self.0.transfers.lock().unwrap().remove(&id);
-        on_agent(&agent, |p| async move { p.file_finish(theirs).await }).await
-    }
-
-    async fn cancel(&self, id: u32) -> Result<()> {
-        let (agent, theirs) = self.transfer(id)?;
-        self.0.transfers.lock().unwrap().remove(&id);
-        on_agent(&agent, |p| async move { p.file_cancel(theirs).await }).await
-    }
-}
-
-impl FileTransferIface {
-    fn transfer(&self, id: u32) -> Result<(Arc<Agent>, u32)> {
-        self.0
-            .transfer(id)
-            .ok_or_else(|| Error::NotFound(format!("transfer {id}")))
-    }
-}
-
-pub struct PrinterIface(pub Arc<Shared>);
-
-/// Client printers: CUPS queues for the user in front of the screen
-/// ([`super::printers`]).
-#[zbus::interface(name = "fr.ameleo.Agent.Printer1")]
-impl PrinterIface {
-    /// Returns at once; the queue is made in the background.
-    fn add_printer(
-        &self,
-        id: u32,
-        name: &str,
-        is_default: bool,
-        capabilities: &str,
-        default_ticket: &str,
-    ) -> Result<()> {
-        use proto::printer::{MAX_PRINTERS, MAX_XML};
-        tracing::info!(
-            id,
-            name,
-            is_default,
-            capabilities = capabilities.len(),
-            ticket = default_ticket.len(),
-            "AddPrinter"
-        );
-        tracing::debug!(
-            id,
-            capabilities,
-            default_ticket,
-            "client printer description"
-        );
-        if capabilities.len() > MAX_XML || default_ticket.len() > MAX_XML {
-            return Err(Error::InvalidArgument(format!(
-                "XML larger than {MAX_XML} bytes"
-            )));
-        }
-        if name.trim().is_empty() || name.len() > 255 {
-            return Err(Error::InvalidArgument("bad printer name".into()));
-        }
-        if self.0.printers.count() >= MAX_PRINTERS as usize {
-            return Err(Error::Failed(format!("at most {MAX_PRINTERS} printers")));
-        }
-        self.0.printers.add(
-            self.0.clone(),
-            id,
-            name.to_string(),
-            is_default,
-            capabilities.to_string(),
-            default_ticket.to_string(),
-        );
-        Ok(())
-    }
-
-    fn remove_printer(&self, id: u32) {
-        tracing::info!(id, "RemovePrinter");
-        self.0.printers.remove(id);
-    }
-
-    /// The agent never asks for the client driver's dialog: Linux print
-    /// dialogs have no place for it.
-    fn document_properties_done(&self, request_id: u32, _print_ticket: &str, cancelled: bool) {
-        tracing::debug!(request_id, cancelled, "DocumentPropertiesDone");
     }
 }
 

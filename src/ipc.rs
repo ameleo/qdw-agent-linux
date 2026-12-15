@@ -8,8 +8,7 @@
 //! (`EXTERNAL` authentication, so it knows the agent's uid and pid). On it:
 //!
 //! * the session agent serves [`SESSION_PATH`] (`fr.ameleo.DisplayAgent.Session1`):
-//!   what the host asks of the user's desktop (clipboard, files, effects,
-//!   consent);
+//!   what the host asks of the user's desktop (clipboard, files, consent);
 //! * the daemon serves [`DAEMON_PATH`] (`fr.ameleo.DisplayAgent.Daemon1`):
 //!   what the desktop tells the host (clipboard changes, pastes of host
 //!   data, the user's consent answers).
@@ -26,16 +25,7 @@ pub fn socket() -> std::path::PathBuf {
         .map(Into::into)
         .unwrap_or_else(|| SOCKET.into())
 }
-/// Where the CUPS backend hands jobs to the daemon.
-pub const PRINT_SOCKET: &str = "/run/ameleo-display-agent/print.sock";
 
-/// [`PRINT_SOCKET`], or `AMELEO_DISPLAY_AGENT_PRINT_SOCKET` (tests).
-pub fn print_socket() -> std::path::PathBuf {
-    std::env::var_os("AMELEO_DISPLAY_AGENT_PRINT_SOCKET")
-        .map(Into::into)
-        .unwrap_or_else(|| PRINT_SOCKET.into())
-}
-pub const PRINT_PATH: &str = "/fr/ameleo/DisplayAgent/Print";
 pub const SESSION_PATH: &str = "/fr/ameleo/DisplayAgent/Session";
 pub const DAEMON_PATH: &str = "/fr/ameleo/DisplayAgent/Daemon";
 
@@ -54,18 +44,6 @@ pub trait Session {
     /// Sends the current guest clipboard again (`ClipboardGrabbed`).
     fn announce(&self) -> zbus::Result<()>;
 
-    fn set_effects(
-        &self,
-        no_wallpaper: bool,
-        no_font_smoothing: bool,
-        no_animation: bool,
-    ) -> zbus::Result<()>;
-
-    fn file_start(&self, name: &str, size: u64) -> zbus::Result<u32>;
-    fn file_write(&self, id: u32, data: Vec<u8>) -> zbus::Result<()>;
-    fn file_finish(&self, id: u32) -> zbus::Result<String>;
-    fn file_cancel(&self, id: u32) -> zbus::Result<()>;
-
     /// `FileClipboard1`, for the files copied in the guest.
     fn lock_clip_data(&self, clip_data_id: u32) -> zbus::Result<()>;
     fn unlock_clip_data(&self, clip_data_id: u32) -> zbus::Result<()>;
@@ -81,30 +59,8 @@ pub trait Session {
     ) -> zbus::Result<Vec<u8>>;
 
     /// The host session ended or the client went away: drop the host
-    /// clipboard and abort the transfers.
+    /// clipboard.
     fn reset(&self) -> zbus::Result<()>;
-
-    /// The client's default printer: the user's default CUPS queue.
-    fn set_default_printer(&self, queue: &str) -> zbus::Result<()>;
-}
-
-/// What the CUPS backend calls on [`PRINT_SOCKET`], at [`PRINT_PATH`].
-#[zbus::proxy(
-    interface = "fr.ameleo.DisplayAgent.Print1",
-    default_service = "fr.ameleo.DisplayAgent.Daemon",
-    default_path = "/fr/ameleo/DisplayAgent/Print"
-)]
-pub trait Print {
-    /// `document`: the job as an XPS document, without ticket; `options`:
-    /// the CUPS job options.
-    fn submit(
-        &self,
-        queue: &str,
-        title: &str,
-        user: &str,
-        options: &str,
-        document: zbus::Fd<'_>,
-    ) -> zbus::Result<()>;
 }
 
 #[zbus::proxy(

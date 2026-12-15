@@ -13,8 +13,6 @@ RestartSec=2
 # /run/ameleo-display-agent/session.sock, for the session agents.
 RuntimeDirectory=ameleo-display-agent
 RuntimeDirectoryMode=0755
-# The desktop effects chosen by the host, kept across reboots.
-StateDirectory=ameleo-display-agent
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
