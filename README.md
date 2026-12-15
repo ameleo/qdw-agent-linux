@@ -65,7 +65,7 @@ On Fedora 44 or 45, install the RPM of your release (`fc44` or `fc45`) from the
 [releases page](https://github.com/ameleo/qdw-agent-linux/releases):
 
 ```
-sudo dnf install ./ameleo-display-agent-0.7.0-1.fc45.x86_64.rpm
+sudo dnf install ./ameleo-display-agent-0.9.0-1.fc45.x86_64.rpm
 ```
 
 It brings FUSE with it. The package enables the session agent for the

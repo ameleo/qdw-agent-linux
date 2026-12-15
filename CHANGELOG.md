@@ -3,7 +3,11 @@
 This file lists the changes in each release. The builds are available on the
 [releases page](https://github.com/ameleo/qdw-agent-linux/releases).
 
-## Unreleased
+## 0.9.0 — 2026-12-15
+
+The agent now serves the clipboard and the user's consent only, as the Windows agent 0.9.0: the
+client printers come over usb-redir as IPP over USB printers, and the file transfer and the
+desktop effects are gone. Installing it removes what earlier versions made for them.
 
 - **Client printers removed:** the agent no longer serves `Printer1`, no longer makes CUPS queues
   and no longer has a CUPS backend: the host now shows client printers to the guest as IPP over

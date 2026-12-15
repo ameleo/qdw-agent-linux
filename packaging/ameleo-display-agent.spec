@@ -6,7 +6,7 @@
 %global debug_package %{nil}
 
 Name:           ameleo-display-agent
-Version:        0.7.0
+Version:        0.9.0
 Release:        1%{?dist}
 Summary:        Guest agent for QEMU -display dbus (ameleo display protocol)
 License:        GPL-3.0-only
@@ -77,6 +77,10 @@ udevadm control --reload >/dev/null 2>&1 || :
 %{_datadir}/gnome-shell/extensions/ameleo-display-agent@ameleo.fr/
 
 %changelog
+* Tue Dec 15 2026 Mickael Bourneuf - 0.9.0-1
+- Client printers, file transfer and desktop effects removed; protocol 0.8.0.
+- Removes the CUPS queues and backend of earlier versions.
+
 * Thu Dec 10 2026 Mickael Bourneuf - 0.7.0-1
 - Mouse removed: the host places the pointer with QEMU's tablet.
 - Protocol 0.7.0.
