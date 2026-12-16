@@ -1,5 +1,10 @@
 # qdw-agent-linux
 
+> **Moved.** Since 0.9.0 this agent lives in
+> [qdw-agent/crates/linux](https://github.com/ameleo/qdw-agent/tree/main/crates/linux),
+> with the Windows agent, one version and one release. This repository is archived; its
+> releases, up to 0.9.0, stay available.
+
 A Linux guest agent for QEMU `-display dbus`, written in Rust. It replaces spice-vdagent: the
 host and the agent talk over one virtio-serial port, with a peer-to-peer D-Bus session on it
 and one versioned D-Bus interface per feature, as defined by
